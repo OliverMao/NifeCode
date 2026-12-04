@@ -64,6 +64,9 @@ Windows 下 release 版常驻内存实测：**175MB**（编辑器 + 文件树 + 
   - 远端（SSH）也**不用先下载**：播到哪、拖到哪，就用一条 `ssh tail|head` 取那段字节（文件大小缓存在内存里，避免每段都问一次）
   - 关掉预览会把 `src` 清掉，服务端那条 ssh 跟着被收掉，不会在后台继续传输
   - WebView2 放不了的编码（比如 H.265）会直接说明原因，并给一个「下载到本机…」/「用系统程序打开」的退路
+  - **MJPEG 的 AVI（`avi` + `MJPG`）单独走逐帧播放**：Chromium 根本不认 AVI 容器和 MJPEG，但 MJPEG 的每一帧就是一张 JPEG ——
+    后端按 `idx1` 索引把“要播的那几帧”的字节取回来（远端一次 ssh 传一批），前端用 canvas 按 fps 画，
+    能播、能拖、能逐帧，不依赖 ffmpeg；只支持 MJPEG，其它 AVI 编码会说明原因并给退路（无 `idx1` 索引的提示你重新封装）
 - **Word / PowerPoint 真渲染**：点 `.docx` / `.pptx` 直接在编辑器区看原样排版（Word 的段落/表格/图片/页眉页脚、
   PPT 的每张幻灯片），本地和 SSH 远端都行。用的是 `docx-preview`(Apache-2.0) 和 `pptx-preview`(ISC)，
   **两个库都是按需 `import()`**：不开 office 文件一行都不加载，主包不受影响

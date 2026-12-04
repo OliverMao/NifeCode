@@ -420,6 +420,25 @@ body {
 .video-view video { max-width: 100%; max-height: 100%; min-height: 0; background: #000; outline: none; }
 .video-view .err { color: #e07a7a; white-space: pre-wrap; font-size: var(--ui); text-align: center; }
 .video-view .mini, .doc-view .mini { font-size: var(--ui); padding: 3px 12px; }
+/* MJPEG AVI：canvas + 自绘控制条（浏览器不支持 AVI/MJPEG，这里是逐帧 JPEG） */
+.avi-view .bd { position: relative; }
+.avi-view canvas { max-width: 100%; max-height: 100%; min-height: 0; background: #000; display: block; }
+.avi-view .hint {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  color: #ddd; background: rgba(0, 0, 0, .65); padding: 4px 12px; border-radius: 4px;
+  font-size: var(--ui); pointer-events: none;
+}
+.avi-view .hint.hidden { display: none; }
+.avi-view .ctl {
+  display: flex; align-items: center; gap: 10px; padding: 6px 12px;
+  background: #252526; border-top: 1px solid var(--border); flex: 0 0 auto;
+}
+.avi-view .ctl .pp {
+  width: 32px; height: 22px; background: var(--accent); color: #fff; border: 0; border-radius: 3px;
+  cursor: pointer; font-size: 11px; line-height: 1;
+}
+.avi-view .ctl .seek { flex: 1; min-width: 0; accent-color: var(--accent); }
+.avi-view .ctl .time { color: var(--fg-dim); font-size: calc(var(--ui) - 2px); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* 大文件只读预览：自绘虚拟滚动，DOM 里永远只有一屏 */
 .text-view { outline: none; }

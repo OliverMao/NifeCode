@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 OliverMao — NifeCode, 见仓库根目录 LICENSE
+mod avi;
 mod bridge;
 mod cache;
 mod clip;
@@ -48,6 +49,8 @@ pub fn run() {
             fsops::read_dir,
             fsops::stat_file,
             fsops::file_size,
+            avi::avi_meta,
+            avi::avi_frames,
             fsops::stat_files,
             fsops::search,
             fwd::fwd_start,

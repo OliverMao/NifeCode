@@ -1569,6 +1569,7 @@ interface Preview {
   el: HTMLElement; // 预览主体（铺满编辑区的那一块）
   dispose: () => void; // 关标签时释放：blob URL / docx viewer / 视频断流…
   img?: ImgView; // 图片的缩放状态（窗口大小变了要重算「铺满」）
+  pause?: () => void; // 切到别的标签时停一下（视频/逐帧播放器）
 }
 // 预览也按上下文分开：本机标签和 SSH 标签各看各的，切回来还是原来那个
 const previewMaps = new Map<string, Map<string, Preview>>();
@@ -1610,8 +1611,11 @@ function mountPreview(path: string): boolean {
   for (const other of allPreviews()) {
     const show = other === pv;
     other.el.classList.toggle("hidden", !show);
-    // 切走的视频暂停（声音别在后台接着放），切回来用户自己按播放
-    if (!show) other.el.querySelector("video")?.pause();
+    // 切走的视频/逐帧播放器暂停（声音别在后台接着放，帧也别白取）
+    if (!show) {
+      other.el.querySelector("video")?.pause();
+      other.pause?.();
+    }
   }
   $<HTMLElement>("#editor").classList.add("hidden");
   host.classList.remove("hidden");
@@ -1876,7 +1880,17 @@ function fmtTime(sec: number): string {
   return `${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${String(r).padStart(2, "0")}`;
 }
 
+/** 播放器里的时间：0 秒也要显示成 0:00（fmtTime 对 0 返回空串，适合当"没有时长"用） */
+function fmtClock(sec: number): string {
+  const s = Math.max(0, Math.round(Number.isFinite(sec) ? sec : 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${String(s % 60).padStart(2, "0")}`;
+}
+
 async function openVideoTab(path: string) {
+  // AVI 走"逐帧 JPEG"播放器：Chromium 根本不认 AVI 容器，也不认 MJPEG
+  if (path.split(".").pop()?.toLowerCase() === "avi") return openAviTab(path);
   const c = curCtx();
   const box = document.createElement("div");
   box.className = "pv video-view";
@@ -1923,6 +1937,7 @@ async function openVideoTab(path: string) {
     path,
     kind: "video",
     el: box,
+    pause: () => v.pause(),
     dispose: () => {
       closed = true;
       v.pause();
@@ -1939,6 +1954,225 @@ async function openVideoTab(path: string) {
       label();
     })
     .catch(() => {});
+}
+
+// ---------- MJPEG AVI：逐帧 JPEG 播放 ----------
+// Chromium 不认 AVI 容器、也不认 MJPEG，但 MJPEG 的每一帧就是一张完整 JPEG。
+// 后端按 idx1 索引把需要的几帧字节取回来，前端用 canvas 按 fps 画：能播、能拖、能逐帧，
+// 不依赖 ffmpeg；远端也只传正在看的那一段，不会把整个文件拉下来。
+interface AviMeta {
+  width: number;
+  height: number;
+  fps: number;
+  frames: number;
+  codec: string;
+  audio: boolean;
+}
+interface AviBatch {
+  b64: string;
+  lens: number[];
+}
+
+function b64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const u8 = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return u8;
+}
+
+/** 放不了的视频：开一个说明标签，给一条退路 */
+function openVideoFailTab(path: string, why: string) {
+  const c = curCtx();
+  const box = document.createElement("div");
+  box.className = "pv video-view";
+  box.innerHTML = `<div class="hd"><span class="tag">视频</span><span class="spacer"></span><span class="sz"></span></div><div class="bd"></div>`;
+  const bd = box.querySelector(".bd") as HTMLElement;
+  const e = document.createElement("div");
+  e.className = "err";
+  e.textContent = `${why}\n可以${c.host ? "先下载到本机，然后" : ""}用系统播放器看。`;
+  const btn = document.createElement("button");
+  btn.className = "mini";
+  btn.textContent = c.host ? "下载到本机…" : "用系统程序打开";
+  btn.onclick = () => (c.host ? void downloadEntries([path]) : openExternal(path));
+  bd.replaceChildren(e, btn);
+  openPreview({ path, kind: "video", el: box, dispose: () => {} });
+  setMsg(`${baseName(path)}：${why}`);
+}
+
+async function openAviTab(path: string) {
+  const c = curCtx();
+  setMsg(`正在解析 ${baseName(path)}…`);
+  let meta: AviMeta;
+  try {
+    meta = await invoke<AviMeta>("avi_meta", { host: c.host, port: c.port, path });
+  } catch (e) {
+    openVideoFailTab(path, `这个 AVI 打不开：${e}`);
+    return;
+  }
+  if (!/MJPG|JPEG|LJPG/i.test(meta.codec)) {
+    openVideoFailTab(path, `AVI 里是 ${meta.codec || "未知"} 编码，浏览器解不了（这里只认 MJPEG 的 AVI）。`);
+    return;
+  }
+  const fps = meta.fps > 0 ? meta.fps : 25;
+  const total = meta.frames;
+  if (!total) {
+    openVideoFailTab(path, "这个 AVI 里没有视频帧。");
+    return;
+  }
+  const batch = Math.max(12, Math.min(200, Math.round(fps * 2)));
+  const dur = total / fps;
+
+  const box = document.createElement("div");
+  box.className = "pv video-view avi-view";
+  box.innerHTML =
+    `<div class="hd"><span class="tag">MJPEG</span><span class="spacer"></span><span class="sz"></span></div>` +
+    `<div class="bd"><canvas></canvas><div class="hint hidden">载入中…</div></div>` +
+    `<div class="ctl"><button class="pp" title="播放 / 暂停">▶</button>` +
+    `<input class="seek" type="range" min="0" max="${Math.max(0, total - 1)}" value="0" />` +
+    `<span class="time"></span></div>`;
+  const sz = box.querySelector(".sz") as HTMLElement;
+  const bd = box.querySelector(".bd") as HTMLElement;
+  const canvas = box.querySelector("canvas") as HTMLCanvasElement;
+  const hint = box.querySelector(".hint") as HTMLElement;
+  const pp = box.querySelector(".pp") as HTMLButtonElement;
+  const seek = box.querySelector(".seek") as HTMLInputElement;
+  const timeEl = box.querySelector(".time") as HTMLElement;
+  canvas.width = meta.width;
+  canvas.height = meta.height;
+  const g2 = canvas.getContext("2d")!;
+  sz.textContent = [fmtTime(dur), `${meta.width}×${meta.height}`, `${Math.round(fps)} fps`, `${total} 帧`, meta.audio ? "无声音" : ""]
+    .filter(Boolean)
+    .join(" · ");
+  void bd;
+
+  let t = 0; // 当前帧（浮点，按时间推进）
+  let playing = false;
+  let raf = 0;
+  let lastTs = 0;
+  let closed = false;
+  let fetching = false;
+  let fetchedTo = 0; // 已经取到第几帧（不含）
+  const cache = new Map<number, ImageBitmap>();
+
+  const showTime = () => {
+    timeEl.textContent = `${fmtClock(t / fps)} / ${fmtClock(dur)}`;
+  };
+
+  function draw(i: number) {
+    const key = Math.max(0, Math.min(total - 1, Math.floor(i)));
+    let bmp = cache.get(key);
+    // 这一帧还没到就先顶着最近的一帧，别闪黑
+    for (let k = key - 1; k >= Math.max(0, key - 6) && !bmp; k--) bmp = cache.get(k);
+    if (bmp) g2.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  }
+
+  async function fetchFrom(start: number) {
+    if (fetching || closed) return;
+    fetching = true;
+    if (!cache.has(Math.floor(t))) hint.classList.remove("hidden");
+    try {
+      const n = Math.min(batch, total - start);
+      const r = await invoke<AviBatch>("avi_frames", { host: c.host, port: c.port, path, from: start, count: n });
+      const raw = b64ToBytes(r.b64);
+      let off = 0;
+      for (let i = 0; i < r.lens.length; i++) {
+        const len = r.lens[i];
+        const bmp = await createImageBitmap(new Blob([raw.subarray(off, off + len)], { type: "image/jpeg" }));
+        off += len;
+        if (closed) {
+          bmp.close();
+          return;
+        }
+        cache.set(start + i, bmp);
+      }
+      fetchedTo = Math.max(fetchedTo, start + r.lens.length);
+      // 离当前帧太远的帧丢掉，内存不会越堆越多
+      const now = Math.floor(t);
+      for (const [k, v] of [...cache]) {
+        if (k < now - batch * 2 || k > now + batch * 4) {
+          v.close();
+          cache.delete(k);
+        }
+      }
+      draw(t);
+      if (cache.has(Math.floor(t))) hint.classList.add("hidden");
+    } catch (e) {
+      if (!closed) {
+        setMsg(`取帧失败：${e}`);
+        pause();
+      }
+    } finally {
+      fetching = false;
+    }
+  }
+
+  function pause() {
+    playing = false;
+    pp.textContent = "▶";
+    cancelAnimationFrame(raf);
+    raf = 0;
+  }
+
+  function tick(now: number) {
+    if (!playing || closed) return;
+    const dt = Math.min(0.25, (now - lastTs) / 1000);
+    lastTs = now;
+    t = Math.min(total - 1, t + dt * fps);
+    draw(t);
+    seek.value = String(Math.round(t));
+    showTime();
+    // 提前半秒取下一批，别到点了才卡一下
+    const ahead = Math.floor(t) + Math.ceil(fps * 0.5);
+    if (!fetching && ahead >= fetchedTo && fetchedTo < total) void fetchFrom(fetchedTo);
+    if (t >= total - 1) {
+      pause();
+      return;
+    }
+    raf = requestAnimationFrame(tick);
+  }
+
+  function play() {
+    if (playing || closed) return;
+    if (t >= total - 1) t = 0; // 播完了再按就从头上开始
+    playing = true;
+    pp.textContent = "⏸";
+    lastTs = performance.now();
+    if (!cache.has(Math.floor(t))) void fetchFrom(Math.floor(t));
+    raf = requestAnimationFrame(tick);
+  }
+
+  pp.onclick = () => (playing ? pause() : play());
+  seek.oninput = () => {
+    t = Number(seek.value);
+    const i = Math.floor(t);
+    if (!cache.has(i)) {
+      // 跳到没取过的地方：把旧帧全放了，从这个位置重新取一批
+      for (const v of cache.values()) v.close();
+      cache.clear();
+      fetchedTo = i;
+      void fetchFrom(i);
+    } else if (!fetching && i + Math.ceil(fps * 0.5) >= fetchedTo && fetchedTo < total) {
+      void fetchFrom(fetchedTo);
+    }
+    draw(t);
+    showTime();
+  };
+
+  openPreview({
+    path,
+    kind: "video",
+    el: box,
+    pause,
+    dispose: () => {
+      closed = true;
+      pause();
+      for (const v of cache.values()) v.close();
+      cache.clear();
+    },
+  });
+  showTime();
+  void fetchFrom(0); // 先取第一屏，别让人对着黑屏
+  setMsg(`${path}（MJPEG 逐帧播放${meta.audio ? "，不含声音" : ""}）`);
 }
 
 // ---------- 大文件预览：只画看得见的那几十行，几百万行的日志也不卡 ----------
