@@ -223,7 +223,8 @@ export class TerminalHost {
       fontSize: this.fontPx,
       fontFamily: 'Consolas, "Cascadia Mono", "Microsoft YaHei Mono", monospace',
       cursorBlink: true,
-      theme: { background: "#1e1e1e", foreground: "#cccccc", cursor: "#cccccc" },
+      // 和 style.css 的 :root 对齐（与 Monaco 的 nifecode 主题同一套色）
+      theme: { background: "#1a1a1a", foreground: "#d7d9dd", cursor: "#8fb0f5", selectionBackground: "#6b8fe847" },
       allowProposedApi: true,
       scrollback: 5000,
     });
@@ -344,10 +345,10 @@ export class TerminalHost {
     const input = box.querySelector("input") as HTMLInputElement;
     const opts: ISearchOptions = {
       decorations: {
-        matchBackground: "#3a2450",
-        matchOverviewRuler: "#3a2450",
-        activeMatchBackground: "#8b5fbf",
-        activeMatchColorOverviewRuler: "#8b5fbf",
+        matchBackground: "#6b8fe83d",
+        matchOverviewRuler: "#6b8fe83d",
+        activeMatchBackground: "#6b8fe88a",
+        activeMatchColorOverviewRuler: "#6b8fe8",
       },
     };
     const run = (back: boolean) => {

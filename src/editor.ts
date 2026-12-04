@@ -221,12 +221,56 @@ export class EditorHost {
         return true;
       },
     });
+    // 接入 App 的配色（见 style.css 的 :root）：编辑器底色不再是 Monaco 的 #1e1e1e，
+    // 否则会和侧栏 / 标签栏差一档，看着像两块拼在一起
+    monaco.editor.defineTheme("nifecode", {
+      base: "vs-dark",
+      inherit: true,
+      rules: [
+        { token: "comment", foreground: "6f7379", fontStyle: "italic" },
+        { token: "string", foreground: "b5cea8" },
+        { token: "keyword", foreground: "c586c0" },
+        { token: "number", foreground: "d7ba7d" },
+        { token: "type", foreground: "4ec9b0" },
+        { token: "function", foreground: "dcdcaa" },
+        { token: "variable", foreground: "d7d9dd" },
+      ],
+      colors: {
+        "editor.background": "#1a1a1a",
+        "editor.foreground": "#d7d9dd",
+        "editorLineNumber.foreground": "#5a5f66",
+        "editorLineNumber.activeForeground": "#b9bcc2",
+        "editor.lineHighlightBackground": "#ffffff0a",
+        "editor.selectionBackground": "#6b8fe847",
+        "editor.inactiveSelectionBackground": "#6b8fe826",
+        "editorCursor.foreground": "#8fb0f5",
+        "editorIndentGuide.background1": "#2a2a2a",
+        "editorIndentGuide.activeBackground1": "#3a3a3a",
+        "editorWhitespace.foreground": "#3a3a3a",
+        "editorGutter.background": "#1a1a1a",
+        "minimap.background": "#1a1a1a",
+        "editorWidget.background": "#2b2b2b",
+        "editorWidget.border": "#3a3a3a",
+        "editorSuggestWidget.background": "#2b2b2b",
+        "editorSuggestWidget.border": "#3a3a3a",
+        "editorSuggestWidget.selectedBackground": "#363636",
+        "editorHoverWidget.background": "#2b2b2b",
+        "editorHoverWidget.border": "#3a3a3a",
+        "input.background": "#232324",
+        "input.border": "#3a3a3a",
+        "focusBorder": "#6b8fe8",
+        "scrollbarSlider.background": "#ffffff1f",
+        "scrollbarSlider.hoverBackground": "#ffffff33",
+        "scrollbarSlider.activeBackground": "#ffffff40",
+        "editorOverviewRuler.border": "#00000000",
+      },
+    });
     this.ed = monaco.editor.create(el, {
-      theme: "vs-dark",
+      theme: "nifecode",
       automaticLayout: true,
       fontSize: 13,
       fontFamily: 'Consolas, "Cascadia Mono", "Microsoft YaHei Mono", monospace',
-      minimap: { enabled: true },
+      minimap: { enabled: true, renderCharacters: false, maxColumn: 90 },
       scrollBeyondLastLine: false,
       renderWhitespace: "selection",
       // 中文标点（， ： ； ！ ？ （ ））在 Unicode 的"易混淆字符"表里，默认会被框一个黄框

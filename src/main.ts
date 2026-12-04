@@ -1342,7 +1342,7 @@ async function mountDiff(t: DiffTab) {
   const { monaco } = await import("./editor");
   if (!diffEd) {
     diffEd = monaco.editor.createDiffEditor(h, {
-      theme: "vs-dark",
+      theme: "nifecode",
       automaticLayout: true,
       renderSideBySide: true,
       // 一律左右两栏：中栏窄的时候 Monaco 默认会自动切成"单栏内联"，那就不叫对照了
@@ -1550,6 +1550,44 @@ function renderTabs(activePath?: string) {
     }
   }
   renderStatusInfo();
+  renderWelcome();
+}
+
+// ---------- 空状态：一个标签都没开时，居中给点入口和快捷键 ----------
+function welcomeHost(): HTMLElement {
+  let h = document.getElementById("welcome");
+  if (!h) {
+    h = document.createElement("div");
+    h.id = "welcome";
+    h.className = "hidden";
+    h.innerHTML = `
+      <div class="w-inner">
+        <div class="w-mark">
+          <svg width="44" height="44" viewBox="0 0 32 32" aria-hidden="true">
+            <rect x="4" y="4" width="24" height="24" rx="6" fill="#452760"/>
+            <rect x="11" y="9.5" width="4" height="13" rx="1.5" fill="#f0ecf8"/>
+          </svg>
+        </div>
+        <div class="w-name">NifeCode</div>
+        <div class="w-sub">选择要编辑的文件，或从下面开始</div>
+        <div class="w-keys">
+          <div class="w-row"><span>快速打开文件</span><span class="w-k"><kbd>Ctrl</kbd><kbd>P</kbd></span></div>
+          <div class="w-row"><span>命令面板</span><span class="w-k"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd></span></div>
+          <div class="w-row"><span>打开 / 收起终端</span><span class="w-k"><kbd>Ctrl</kbd><kbd>\`</kbd></span></div>
+          <div class="w-row"><span>Markdown 预览</span><span class="w-k"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>V</kbd></span></div>
+        </div>
+        <button class="mini w-open" id="w-open">打开文件夹…</button>
+      </div>`;
+    (h.querySelector("#w-open") as HTMLButtonElement).onclick = () => void openFolderDialog();
+    $<HTMLDivElement>("#main").appendChild(h);
+  }
+  return h;
+}
+
+function renderWelcome() {
+  const empty =
+    !editor.paths().length && !ctxPreviews().size && !(diffTabs.get(activeId)?.length ?? 0) && !mdPreview;
+  welcomeHost().classList.toggle("hidden", !empty);
 }
 
 // ---------- 打开 / 保存 ----------
@@ -2903,7 +2941,7 @@ async function renameEntry(path: string) {
 
 async function deleteEntry(paths: string[]) {
   const one = paths.length === 1;
-  const r = await ask("删除", `确定删除${one ? `「${baseName(paths[0])}」` : `所选的 ${paths.length} 项`}？<br/><span style="color:#e2c08d">远端目录会递归删除，且无法恢复。</span>`, [
+  const r = await ask("删除", `确定删除${one ? `「${baseName(paths[0])}」` : `所选的 ${paths.length} 项`}？<br/><span style="color:var(--warn)">远端目录会递归删除，且无法恢复。</span>`, [
     { label: "删除", value: "ok", primary: true },
     { label: "取消", value: "no" },
   ]);
@@ -3926,7 +3964,7 @@ async function editProfile(existing?: SshProfile) {
      <label>端口</label><input id="pf-port" value="${existing?.port ?? 22}" />
      <label>私钥路径（可选，留空则使用 ~/.ssh/config 或 ssh-agent）</label><input id="pf-key" value="${(existing?.key ?? "").replace(/"/g, "&quot;")}" placeholder="C:/Users/me/.ssh/id_gpu" />
      <label>密码（${existing?.pw ? "已保存，留空则保持不变" : "可选，保存到 Windows 凭据管理器"}）</label><input id="pf-pass" type="password" value="" placeholder="••••••" />
-     <div style="margin-top:10px;font-size:12px;color:#8c8c8c">
+     <div style="margin-top:12px;font-size:11.5px;line-height:1.6;color:var(--fg-faint)">
        密码保存在 Windows 凭据管理器中（受 DPAPI 保护，仅当前 Windows 用户可读取），不会写入配置文件。
        文件读写、终端与端口转发会通过 askpass 自动填入密码。
      </div>`,
@@ -4758,7 +4796,7 @@ async function addForward() {
     `<label>本机端口</label><input id="fwd-local" value="8888" />
      <label>远端主机</label><input id="fwd-rhost" value="127.0.0.1" />
      <label>远端端口</label><input id="fwd-rport" value="8888" />
-     <div style="margin-top:10px;font-size:12px;color:#8c8c8c">
+     <div style="margin-top:12px;font-size:11.5px;line-height:1.6;color:var(--fg-faint)">
        启动后可用浏览器访问 http://127.0.0.1:本机端口 来访问 ${host} 上的服务。
      </div>`,
     [{ label: "启动", value: "ok", primary: true }, { label: "取消", value: "cancel" }]
@@ -5518,16 +5556,16 @@ async function openDiff(path: string, oldText: string, newText: string, opts: { 
   // 放在 #main 里（而不是 body 上按 px 偏移）：只会盖住编辑器，标签栏和终端都还看得见；
   // 拖分隔条、开/关终端列时跟着自适应，不用手动算偏移。
   host_.style.cssText =
-    "position:absolute;top:35px;left:0;right:0;bottom:0;z-index:5;background:#1e1e1e;display:flex;flex-direction:column;border-top:1px solid #333;";
+    "position:absolute;top:35px;left:0;right:0;bottom:0;z-index:5;background:var(--bg);display:flex;flex-direction:column;";
   const bar = document.createElement("div");
-  bar.style.cssText = "display:flex;gap:8px;align-items:center;padding:6px 10px;background:#252526;font-size:12px;";
+  bar.style.cssText = "display:flex;gap:8px;align-items:center;padding:0 12px;min-height:34px;background:var(--bg-head);border-bottom:1px solid var(--line);font-size:12.5px;color:var(--fg-dim);";
   bar.innerHTML = `<span style="flex:1">${opts.title ?? "Agent 修改提案"}：${baseName(path)}</span>`;
   const ok = document.createElement("button");
   ok.textContent = "应用";
-  ok.style.cssText = "background:#6d4a94;color:#fff;border:0;padding:5px 12px;border-radius:2px;cursor:pointer;";
+  ok.style.cssText = "background:var(--accent);color:var(--accent-ink);border:0;padding:6px 14px;border-radius:8px;cursor:pointer;font-weight:600;";
   const no = document.createElement("button");
   no.textContent = "取消";
-  no.style.cssText = "background:#3a3d41;color:#fff;border:0;padding:5px 12px;border-radius:2px;cursor:pointer;";
+  no.style.cssText = "background:var(--active);color:var(--fg);border:0;padding:6px 14px;border-radius:8px;cursor:pointer;";
   if (opts.apply === false) ok.style.display = "none";
   bar.append(ok, no);
   const wrap = document.createElement("div");
@@ -5538,7 +5576,7 @@ async function openDiff(path: string, oldText: string, newText: string, opts: { 
   const { monaco } = await import("./editor");
   // 编辑器列窄的时候（终端占了右半边）左右对照会挤成一团，Monaco 会自己切成单栏内联模式
   const diff = monaco.editor.createDiffEditor(wrap, {
-    theme: "vs-dark",
+    theme: "nifecode",
     automaticLayout: true,
     renderSideBySide: true,
     useInlineViewWhenSpaceIsLimited: true,
@@ -5680,7 +5718,7 @@ async function showCommandPalette() {
   void ask(
     "命令面板",
     `<input id="pal-input" placeholder="输入命令…" />
-     <div id="pal-list" style="margin-top:8px;font-size:12px;color:#9d9d9d;line-height:1.8">
+     <div id="pal-list" style="margin-top:10px;font-size:12.5px;color:var(--fg-faint);line-height:1.9">
        1. 打开文件夹<br/>2. SSH 连接<br/>3. 断开 SSH<br/>4. 新建终端<br/>5. 保存当前文件<br/>6. 端口转发<br/>7. 设置<br/>8. 关于
      </div>`,
     [{ label: "取消", value: "cancel" }]

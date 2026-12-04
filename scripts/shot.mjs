@@ -35,7 +35,12 @@ function send(method, params) {
   });
 }
 
-const r = await send("Page.captureScreenshot", { format: "png" });
+// CLIP=x,y,w,h[,scale] 可只截一块，便于看细节
+const clipEnv = process.env.CLIP;
+const clip = clipEnv
+  ? (() => { const [x, y, w, h, sc] = clipEnv.split(",").map(Number); return { x, y, width: w, height: h, scale: sc || 1 }; })()
+  : undefined;
+const r = await send("Page.captureScreenshot", clip ? { format: "png", clip } : { format: "png" });
 if (!r.result?.data) {
   console.error("截图失败:", JSON.stringify(r));
   process.exit(1);
