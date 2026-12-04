@@ -121,5 +121,6 @@ curl.exe -s -X POST -H "Content-Type: application/json" --data-binary @payload.j
 | Markdown | Markdown 预览 | 实时预览、md 预览 |
 | git | 暂存 / 取消暂存 / 放弃更改 / 还原 / 提交 / 推送 / 拉取 | stage、discard、撤销 |
 | 端口转发 | 端口转发 | 隧道、映射 |
+| 内嵌网页 | 浏览器标签页（地址栏 / 刷新 / 在系统浏览器中打开） | 内嵌浏览器、WebView、iframe |
 
 后端返回给前端的 `Err` 文案同样算界面文案（会显示在状态栏和弹框里），照上面的规矩写。

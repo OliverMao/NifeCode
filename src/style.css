@@ -860,3 +860,27 @@ body {
 }
 #welcome .w-open { margin-top: 22px; background: var(--btn); color: #fff; padding: 6px 16px; }
 #welcome .w-open:hover { background: var(--btn-hover); color: #fff; }
+
+/* ---------- 浏览器标签页（内嵌网页） ---------- */
+/* 头栏和其他预览同一个模子：胶囊类型 + 一段可编辑地址 + 两个次级按钮 */
+.web-view .hd { gap: 8px; }
+.web-view .hd .addr {
+  flex: 1; min-width: 0; height: calc(var(--ui) + 8px); padding: 0 10px;
+  font: inherit; font-size: var(--fs-xs);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  color: var(--fg-mid); background: var(--bg); border: 1px solid var(--line);
+  border-radius: var(--r-sm); outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.web-view .hd .addr:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.web-view .hd .mini { flex: 0 0 auto; padding: 3px 10px; font-size: var(--fs-xs); }
+/* 端口没在监听：自己说清楚，不留一张 Chromium 的英文错误页 */
+.web-view .bd .dead {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  background: var(--bg); text-align: center; padding: 24px;
+}
+.web-view .bd .dead p { margin: 0; font-size: var(--fs-sm); color: var(--warn); }
+.web-view .bd .dead p.dim { color: var(--fg-dim); font-size: var(--fs-xs); }
+/* 网页自带背景，别再垫一层深色；iframe 铺满，不留边 */
+.web-view .bd { flex: 1; min-height: 0; padding: 0; display: flex; background: #fff; }
+.web-view .bd iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; }

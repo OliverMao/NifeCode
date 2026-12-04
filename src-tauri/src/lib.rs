@@ -12,6 +12,7 @@ mod fwd;
 mod git;
 mod pty;
 mod update;
+mod web;
 mod win;
 
 pub fn run() {
@@ -51,6 +52,7 @@ pub fn run() {
             fsops::file_size,
             avi::avi_meta,
             avi::avi_frames,
+            web::web_probe,
             fsops::stat_files,
             fsops::search,
             fwd::fwd_start,
