@@ -63,13 +63,13 @@ fn curl(url: &str, out: Option<&PathBuf>) -> Result<Vec<u8>, String> {
         cmd.arg(url);
         let o = crate::proc::hide_console(&mut cmd)
             .output()
-            .map_err(|e| format!("curl 启动失败: {e}"))?;
+            .map_err(|e| format!("无法启动 curl：{e}"))?;
         if o.status.success() {
             return Ok(o.stdout);
         }
         let msg = String::from_utf8_lossy(&o.stderr).trim().to_string();
         last = if msg.is_empty() {
-            format!("请求失败 (HTTP {})", o.status.code().unwrap_or(-1))
+            format!("请求失败（HTTP {}）", o.status.code().unwrap_or(-1))
         } else {
             msg
         };

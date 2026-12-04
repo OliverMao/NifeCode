@@ -73,7 +73,7 @@ pub(crate) fn encode_text(text: &str, encoding: &str) -> Result<Vec<u8>, String>
         "gbk" => {
             let (bytes, _, bad) = encoding_rs::GBK.encode(text);
             if bad {
-                return Err("内容里有 GBK 表示不了的字符（用 UTF-8 保存吧）".into());
+                return Err("内容包含 GBK 无法表示的字符，请改用 UTF-8 保存".into());
             }
             Ok(bytes.into_owned())
         }
@@ -196,7 +196,7 @@ pub fn ssh_forget_host(target: String, port: u16) -> Result<(), String> {
         .arg("-f")
         .arg(&kh)
         .output()
-        .map_err(|e| format!("调不到 ssh-keygen：{e}"))?;
+        .map_err(|e| format!("无法调用 ssh-keygen：{e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -450,7 +450,7 @@ pub async fn read_file(
                     let mut it = rest.split_whitespace();
                     Some((it.next()?.parse::<u64>().ok()?, it.next()?.parse::<u64>().ok()?))
                 })
-                .ok_or_else(|| format!("读不到 {} 的信息（文件不存在？）", path))?;
+                .ok_or_else(|| format!("无法读取 {} 的信息（文件可能不存在）", path))?;
             let huge = guard_size(size, &path)?;
             let body = text
                 .splitn(2, '\n')
@@ -623,7 +623,7 @@ pub fn fs_reveal(path: String) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        Err("只有 Windows 支持".into())
+        Err("仅 Windows 支持".into())
     }
 }
 
@@ -656,7 +656,7 @@ const HARD_MAX_BYTES: u64 = 96 * 1024 * 1024;
 fn guard_size(size: u64, path: &str) -> Result<bool, String> {
     if size > HARD_MAX_BYTES {
         return Err(format!(
-            "文件 {} MB，超过 {}MB 硬上限，不开（{}）",
+            "文件 {} MB，超过 {} MB 上限，未打开（{}）",
             size / 1024 / 1024,
             HARD_MAX_BYTES / 1024 / 1024,
             path
@@ -717,7 +717,7 @@ impl Matcher {
             let re = regex::RegexBuilder::new(&pat)
                 .case_insensitive(ci)
                 .build()
-                .map_err(|e| format!("正则写法有问题：{e}"))?;
+                .map_err(|e| format!("正则表达式有误：{e}"))?;
             return Ok(Self { re: Some(re), needle: String::new(), lower: String::new(), ci, whole });
         }
         Ok(Self {
@@ -1011,7 +1011,7 @@ pub async fn replace_at(
         let start = col as usize;
         let end = (start + len as usize).min(chars.len());
         if start > chars.len() || chars[start..end].iter().collect::<String>() != expect {
-            return Err("这行已经变过了，重新搜一下再替换".into());
+            return Err("该行已发生变化，请重新搜索后再替换".into());
         }
         let rep = if preserve_case { match_case(&expect, &replacement) } else { replacement.clone() };
         out.extend(&chars[..start]);
@@ -1020,7 +1020,7 @@ pub async fn replace_at(
         out.push_str(eol);
     }
     if !hit_line {
-        return Err("文件里没有这一行，可能已经被改过了".into());
+        return Err("文件中已无此行，文件可能已被修改".into());
     }
     write_file(host, port, path, out, file.encoding).await?;
     Ok(())
@@ -1151,7 +1151,7 @@ pub async fn read_binary(host: Option<String>, port: u16, path: String) -> Resul
         None => {
             let meta = std::fs::metadata(&path).map_err(|e| format!("{path}: {e}"))?;
             if meta.len() > LIMIT {
-                return Err(format!("{} MB，超过 32MB 预览上限", meta.len() / 1024 / 1024));
+                return Err(format!("{} MB，超过 32 MB 预览上限", meta.len() / 1024 / 1024));
             }
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
             Ok(B64.encode(bytes))
@@ -1164,7 +1164,7 @@ pub async fn read_binary(host: Option<String>, port: u16, path: String) -> Resul
             let raw = ssh_exec(&h, port, &cmd)?;
             let text = String::from_utf8_lossy(&raw).trim().to_string();
             if text == "TOOBIG" {
-                return Err("超过 32MB 预览上限".into());
+                return Err("超过 32 MB 预览上限".into());
             }
             Ok(text.replace(['\n', '\r'], ""))
         }
@@ -1325,7 +1325,7 @@ pub async fn search(
 fn check_target(path: &str) -> Result<(), String> {
     let p = path.trim();
     if p.is_empty() || p == "/" || p.len() == 2 && p.ends_with(':') {
-        return Err("不能对根目录执行这个操作".into());
+        return Err("无法对根目录执行此操作".into());
     }
     Ok(())
 }
@@ -1342,7 +1342,7 @@ pub async fn fs_new(host: Option<String>, port: u16, path: String, dir: bool) ->
         None => {
             let p = std::path::Path::new(&path);
             if p.exists() {
-                return Err("已经存在同名文件".into());
+                return Err("已存在同名文件".into());
             }
             if dir {
                 std::fs::create_dir_all(p).map_err(|e| format!("{path}: {e}"))
@@ -1472,7 +1472,7 @@ fn open_unique(dir: &std::path::Path, name: &str) -> Result<(std::path::PathBuf,
             Err(e) => return Err(format!("{}: {e}", p.to_string_lossy())),
         }
     }
-    Err("同名文件太多，换个文件夹吧".into())
+    Err("同名文件过多，请更换目标文件夹".into())
 }
 
 /// 下载到本机：远端文件经一条 ssh 直接流到本地磁盘（不经过内存缓冲，大文件也不撑爆），
@@ -1502,7 +1502,7 @@ pub async fn fs_download(host: Option<String>, port: u16, path: String, to: Stri
         .rsplit(['/', '\\'])
         .next()
         .filter(|s| !s.is_empty())
-        .ok_or("拿不到文件名")?;
+        .ok_or("无法获取文件名")?;
 
     if let Some(h) = &host {
         // 先问清远端那是个啥：直接 cat 一个目录，错误信息没人看得懂
@@ -1511,11 +1511,11 @@ pub async fn fs_download(host: Option<String>, port: u16, path: String, to: Stri
         let kind = String::from_utf8_lossy(&ssh_exec(h, port, &cmd)?).trim().to_string();
         match kind.as_str() {
             "FILE" => {}
-            "DIR" => return Err("文件夹暂不支持下载（可以在终端里 scp -r）".into()),
-            _ => return Err(format!("远端没有这个文件：{path}")),
+            "DIR" => return Err("暂不支持下载文件夹，可改用终端执行 scp -r".into()),
+            _ => return Err(format!("远端不存在此文件：{path}")),
         }
     } else if std::path::Path::new(&path).is_dir() {
-        return Err("只能下载文件，文件夹请在终端里 scp -r".into());
+        return Err("暂不支持下载文件夹，可改用终端执行 scp -r".into());
     }
 
     // 临时文件用点开头：真失败了也不显眼，且不和用户自己的文件名撞

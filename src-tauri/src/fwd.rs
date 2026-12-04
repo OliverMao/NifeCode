@@ -66,7 +66,7 @@ pub async fn fwd_start(
     for _ in 0..40 {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!(
-                "端口转发没起来（ssh 退出码 {}）。检查：密钥能不能免密登录、本地 {local} 是否被占用",
+                "端口转发启动失败（ssh 退出码 {}）。请检查免密登录是否可用、本机 {local} 端口是否被占用",
                 status.code().unwrap_or(-1)
             ));
         }
@@ -83,7 +83,7 @@ pub async fn fwd_start(
     }
     if !ok {
         let _ = child.kill();
-        return Err(format!("等了 5 秒本地 {local} 还没起来，转发失败"));
+        return Err(format!("等待 5 秒后本机 {local} 端口仍未就绪，端口转发失败"));
     }
 
     let id = st.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;

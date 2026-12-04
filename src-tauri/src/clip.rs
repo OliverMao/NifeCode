@@ -29,7 +29,7 @@ pub fn clip_set_files(paths: Vec<String>) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        Err("这个平台还不支持把文件放进剪贴板".into())
+        Err("当前平台不支持将文件放入剪贴板".into())
     }
 }
 
@@ -58,7 +58,7 @@ mod win {
 
     pub fn set_hdrops(paths: &[String]) -> Result<(), String> {
         let Some(open) = open() else {
-            return Err("剪贴板被别的程序占着，过一下再试".into());
+            return Err("剪贴板正被其他程序占用，请稍后重试".into());
         };
         let r = unsafe { write(paths) };
         drop(open);

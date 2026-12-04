@@ -167,7 +167,7 @@ fn parse_hdrl(body: &[u8], h: &mut Hdr) {
 fn parse(r: &dyn ReadAt) -> Result<AviFile, String> {
     let head = r.read_at(0, 1 << 18)?; // 256KB：hdrl 一般不到几 KB
     if head.len() < 12 || &head[0..4] != b"RIFF" || &head[8..12] != b"AVI " {
-        return Err("不是 AVI 文件".into());
+        return Err("此文件不是 AVI 格式".into());
     }
     let riff_end = le32(&head, 4) as u64 + 8;
 
@@ -216,10 +216,10 @@ fn parse(r: &dyn ReadAt) -> Result<AviFile, String> {
     }
 
     let (idx_off, idx_size) = idx1.ok_or(
-        "这个 AVI 没有 idx1 索引（OpenDML / 没写完的文件），没法逐帧预览；可以用 `ffmpeg -i a.avi -c copy b.avi` 重新封装一份",
+        "此 AVI 缺少 idx1 索引（OpenDML 或未写入完成），无法逐帧预览",
     )?;
     if idx_size == 0 || idx_size > 64 * 1024 * 1024 {
-        return Err("AVI 索引大小不对，读不了".into());
+        return Err("AVI 索引数据异常，无法读取".into());
     }
     let idx = at(idx_off, idx_size as usize)?;
 
@@ -236,7 +236,7 @@ fn parse(r: &dyn ReadAt) -> Result<AviFile, String> {
         }
     }
     if chunks.is_empty() {
-        return Err("AVI 里没有找到视频帧索引".into());
+        return Err("AVI 中未找到视频帧索引".into());
     }
 
     // idx1 的 offset 以哪里为基准，各家写得不一样（'movi' 四字母 / 数据起点 / 文件起点）。
@@ -271,12 +271,12 @@ fn parse(r: &dyn ReadAt) -> Result<AviFile, String> {
             break;
         }
     }
-    let base = base.ok_or("AVI 的索引和实际数据对不上，读不了")?;
+    let base = base.ok_or("AVI 索引与实际数据不一致，无法读取")?;
     let entries: Vec<(u64, u32)> = chunks.iter().map(|(_, off, len)| (base + off + 8, *len)).collect();
     // 第一帧必须是 JPEG（FF D8），否则说明这不是 MJPEG（或者索引还是不对）
     if let Ok(sig) = r.read_at(entries[0].0, 2) {
         if sig.len() < 2 || sig[0] != 0xFF || sig[1] != 0xD8 {
-            return Err("AVI 里的视频帧不是 JPEG（不是 MJPEG）".into());
+            return Err("AVI 中的视频帧不是 JPEG（即非 MJPEG 编码）".into());
         }
     }
 
@@ -383,7 +383,7 @@ pub async fn avi_frames(
     let f = open_file(host, port, &path)?;
     let total = f.entries.len() as u32;
     if total == 0 {
-        return Err("这个 AVI 里没有视频帧".into());
+        return Err("此 AVI 中不含视频帧".into());
     }
     let from = from.min(total - 1);
     let mut count = count.clamp(1, MAX_BATCH).min(total - from);
@@ -412,7 +412,7 @@ pub async fn avi_frames(
         let s = (off - start_off) as usize;
         let e = s + len as usize;
         if e > buf.len() {
-            return Err("帧数据不完整（文件被改过？）".into());
+            return Err("帧数据不完整（文件可能已被修改）".into());
         }
         out.extend_from_slice(&buf[s..e]);
         lens.push(len);

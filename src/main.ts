@@ -239,7 +239,7 @@ async function tearOut(id: string) {
   if (!c) return;
   const r = id === activeId ? root : c.root;
   if (!r) {
-    setMsg(c.kind === "ssh" ? "还没连上，先点一下这个标签" : "这个标签还没打开文件夹");
+    setMsg(c.kind === "ssh" ? "SSH 尚未连接，请先切换到该标签页" : "此标签页尚未打开文件夹");
     return;
   }
   const payload = JSON.stringify({ kind: c.kind, label: c.label, root: r, host: c.host, port: c.port, ws: c.ws, roots: c.roots });
@@ -247,11 +247,11 @@ async function tearOut(id: string) {
   try {
     await invoke("open_window", { id: win, title: `NifeCode — ${c.label}`, payload });
   } catch (e) {
-    setMsg(`开新窗口失败：${e}`);
+    setMsg(`新窗口打开失败：${e}`);
     return;
   }
   if (contexts.length > 1) await closeContext(id, c.kind === "ssh");
-  setMsg(`「${c.label}」已放到新窗口`);
+  setMsg(`已将「${c.label}」移到新窗口`);
 }
 
 function renderCtxBar() {
@@ -274,7 +274,7 @@ function renderCtxBar() {
       const x = document.createElement("span");
       x.className = "x";
       x.textContent = "✕";
-      x.title = c.kind === "ssh" ? "断开这个连接" : "关闭这个标签";
+      x.title = c.kind === "ssh" ? "断开此连接" : "关闭此标签页";
       x.onclick = (e) => { e.stopPropagation(); void closeContext(c.id); };
       el.appendChild(x);
     }
@@ -285,7 +285,7 @@ function renderCtxBar() {
         holdTimer = undefined;
         tearCtx = c.id;
         el.classList.add("tearing");
-        setMsg(`松手在外面：把「${c.label}」放进新窗口`);
+        setMsg(`松开即可将「${c.label}」移到新窗口`);
       }, 320);
     };
     el.onclick = () => {
@@ -338,8 +338,8 @@ function switchContext(id: string) {
   const c = curCtx();
   if (c.kind === "ssh" && c.online === false) {
     // 上次会话恢复出来的标签：点一下就重连，连上再回原来的目录
-    $("#tree").innerHTML = `<div class="tree-tip">未连接，正在重连…</div>`;
-    setMsg(`正在重连 ${c.label}…`);
+    $("#tree").innerHTML = `<div class="tree-tip">未连接，正在重新连接</div>`;
+    setMsg(`正在重新连接 ${c.label}`);
     void reconnectCtx(c);
     return;
   }
@@ -356,7 +356,7 @@ async function reconnectCtx(c: Ctx) {
   const prof = sshProfiles().find((p) => `ssh:${p.id}` === c.id);
   if (!prof) {
     $("#tree").innerHTML = `<div class="tree-tip">找不到这个连接的配置了</div>`;
-    setMsg("找不到这个连接的配置");
+    setMsg("找不到该连接的配置");
     return;
   }
   c.wantRoot = c.root ?? undefined;
@@ -369,7 +369,7 @@ async function closeContext(id: string, keepSession = false) {
   // 这个项目里还有没保存的文件：先问，别直接连缓冲区一起扔掉
   const dirties = editor.dirtyOf(id);
   if (dirties.length) {
-    const r = await ask("未保存的更改", `“${c.label}” 里还有 ${dirties.length} 个文件没保存：${dirties.map(baseName).join("、")}。`, [
+    const r = await ask("未保存的更改", `「${c.label}」中还有 ${dirties.length} 个文件未保存：${dirties.map(baseName).join("、")}。`, [
       { label: "全部保存", value: "save", primary: true },
       { label: "不保存", value: "discard" },
       { label: "取消", value: "cancel" },
@@ -451,7 +451,7 @@ async function closeContext(id: string, keepSession = false) {
   diffTabs.delete(id);
   diffActive.delete(id);
   dropCtxPreviews(id);
-  setMsg("已断开 SSH，回到本机");
+  setMsg("已断开 SSH，当前为本机");
 }
 
 // ---------- 错误捕获：Agent 可以从 /state 读到最后一次错误 ----------
@@ -485,14 +485,14 @@ function renderStatusInfo() {
 async function pickEncoding() {
   const d = editor.current();
   if (!d) return;
-  const r = await ask("选择编码", "换编码会按新编码重新从磁盘读一遍这个文件。", [
+  const r = await ask("选择编码", "将按新编码重新从磁盘读取此文件。", [
     { label: "UTF-8", value: "utf-8", primary: d.encoding !== "utf-8" },
     { label: "GBK", value: "gbk", primary: d.encoding === "gbk" },
     { label: "取消", value: "cancel" },
   ]);
   if (r === "cancel") return;
   if (editor.isDirty(d)) {
-    const k = await ask("未保存的更改", `“${baseName(d.path)}” 有没保存的改动，重新读取会丢掉。`, [
+    const k = await ask("未保存的更改", `「${baseName(d.path)}」有未保存的更改，重新读取将丢失这些更改。`, [
       { label: "仍然读取", value: "ok" },
       { label: "取消", value: "no" },
     ]);
@@ -511,7 +511,7 @@ async function pickEncoding() {
     renderStatusInfo();
     setMsg(`编码：${res.encoding.toUpperCase()}`);
   } catch (e) {
-    setMsg(`读不出来：${e}`);
+    setMsg(`读取失败：${e}`);
   }
 }
 
@@ -519,7 +519,7 @@ function setMsg(msg: string) {
   $<HTMLSpanElement>("#st-msg").textContent = msg;
 }
 function setConnLabel(pending?: string) {
-  $<HTMLSpanElement>("#st-conn").textContent = pending ?? (host ? `SSH ${host}` : "本地");
+  $<HTMLSpanElement>("#st-conn").textContent = pending ?? (host ? `SSH ${host}` : "本机");
 }
 
 // ---------- 模态框 ----------
@@ -602,7 +602,7 @@ async function showAbout() {
       <div class="lic">GPL-3.0 许可 · © 2026 OliverMao</div>
       <button id="about-update" class="mini">检查更新</button>
     </div>`,
-    [{ label: "好", value: "ok", primary: true }]
+    [{ label: "确定", value: "ok", primary: true }]
   );
   const a = document.getElementById("about-repo");
   if (a) a.onclick = () => copyText("https://github.com/OliverMao/NifeCode");
@@ -640,7 +640,7 @@ async function checkUpdate(manual: boolean): Promise<"none" | "found" | "fail"> 
 }
 
 async function runUpdateCheck(manual: boolean): Promise<"none" | "found" | "fail"> {
-  if (manual) setMsg("正在检查更新…");
+  if (manual) setMsg("正在检查更新");
   let info: UpdateInfo | null = null;
   try {
     info = await invoke<UpdateInfo | null>("update_check");
@@ -666,13 +666,13 @@ async function runUpdateCheck(manual: boolean): Promise<"none" | "found" | "fail
     ]
   );
   if (yes !== "yes") return "found";
-  setMsg(`正在下载 ${info.latest}…`);
+  setMsg(`正在下载 ${info.latest}`);
   try {
     await invoke("update_install", { url: info.url, size: info.size });
   } catch (e) {
     setMsg("更新失败");
-    await ask("更新失败", `<p>${String(e).replace(/</g, "&lt;")}</p><p class="dim">可以到 GitHub Releases 手动下载。</p>`, [
-      { label: "好", value: "ok", primary: true },
+    await ask("更新失败", `<p>${String(e).replace(/</g, "&lt;")}</p><p class="dim">也可以从 GitHub Releases 手动下载。</p>`, [
+      { label: "确定", value: "ok", primary: true },
     ]);
   }
   return "found";
@@ -719,7 +719,7 @@ async function restoreDirty() {
   if (!Array.isArray(list) || !list.length) return;
   const r = await ask(
     "恢复未保存的更改",
-    `上次退出时有 ${list.length} 个文件没保存：${list.map((x) => baseName(x.path)).join("、")}。要恢复这些改动吗？`,
+    `上次退出时有 ${list.length} 个文件未保存：${list.map((x) => baseName(x.path)).join("、")}。是否恢复这些更改？`,
     [
       { label: "恢复", value: "ok", primary: true },
       { label: "丢弃", value: "no" },
@@ -738,7 +738,7 @@ async function restoreDirty() {
   editor.setCtx(activeId);
   renderTabs();
   renderStatusInfo();
-  setMsg(n ? `恢复了 ${n} 个文件` : "没有可恢复的文件");
+  setMsg(n ? `已恢复 ${n} 个文件` : "没有可恢复的文件");
 }
 
 // ---------- 编辑器 ----------
@@ -811,14 +811,14 @@ async function showSettings() {
   rows.push(
     row(
       "易混淆字符高亮",
-      "Monaco 默认会把中文标点（，：；！？）框一个黄框，一般不用开",
+      "Monaco 默认会给易混淆字符（如中文标点，：；！？）加上黄色高亮标记，通常无需开启",
       check("set-unicode", settings.unicodeHighlight)
     )
   );
   rows.push(
     row(
       "去掉日志颜色码",
-      "打开纯文本时忽略 ANSI 转义序列（ESC[0;36m 这类），看着就是干净的字；保存后原文件里也没有了",
+      "打开纯文本时忽略 ANSI 转义序列（如 ESC[0;36m），保存时会一并去除",
       check("set-ansi", settings.stripAnsi)
     )
   );
@@ -848,15 +848,15 @@ async function showSettings() {
   rows.push(sec("常规"));
   rows.push(row("关闭前确认", "有未保存的更改时询问", check("set-confirm", settings.confirmClose)));
   rows.push(row("会话恢复", "异常退出后恢复未保存内容", check("set-snapshot", settings.snapshot)));
-  rows.push(row("启动时恢复上次的标签", "关着时启动就是干净一个本机标签（上次没关的项目不会再自动打开）", check("set-restore-tabs", settings.restoreTabs)));
+  rows.push(row("启动时恢复上次的标签页", "关闭时启动为一个空的本机标签页（不自动打开上次的项目）", check("set-restore-tabs", settings.restoreTabs)));
 
   rows.push(sec("系统集成"));
   rows.push(
     row(
       installed ? "资源管理器右键（已安装版）" : "资源管理器右键（便携版）",
-      "文件和文件夹右键多一项「用 NifeCode 打开」：选文件夹就当工作区打开、选文件就直接打开。" +
-        "Win11 新版右键菜单只认打包应用，这一项在「显示更多选项」里" +
-        (installed ? "" : "；便携版的菜单记的是当前 exe 路径，移动/改名后要关一次再开一次"),
+      "文件和文件夹的右键菜单中增加「用 NifeCode 打开」：文件夹作为工作区打开，文件直接打开。" +
+        "Windows 11 新版右键菜单仅对打包应用生效，此项位于「显示更多选项」中" +
+        (installed ? "" : "；便携版记录当前 exe 路径，移动或重命名后需重启一次"),
       check("set-shell-menu", menuOn)
     )
   );
@@ -933,10 +933,10 @@ async function showSettings() {
     cb.disabled = true;
     try {
       await invoke("shell_menu_set", { on: cb.checked });
-      setMsg(cb.checked ? "已加入资源管理器右键菜单" : "已从资源管理器右键菜单移除");
+      setMsg(cb.checked ? "已添加资源管理器右键菜单" : "已移除资源管理器右键菜单");
     } catch (err) {
       cb.checked = !cb.checked; // 失败就还原，别让人以为改好了
-      setMsg(`改右键菜单失败：${err}`);
+      setMsg(`修改右键菜单失败：${err}`);
     }
     cb.disabled = false;
   });
@@ -1061,12 +1061,12 @@ async function pickFolder(start?: string, conn = connArg(), opts: PickOpts = {})
   const go = async (path: string) => {
     cur = path;
     input.value = path;
-    list.innerHTML = `<div class="pk-empty">读取中…</div>`;
+    list.innerHTML = `<div class="pk-empty">读取中</div>`;
     let entries: Entry[];
     try {
       entries = await invoke<Entry[]>("read_dir", { ...conn, path });
     } catch (e) {
-      list.innerHTML = `<div class="pk-empty">打不开：${String(e).slice(0, 120)}</div>`;
+      list.innerHTML = `<div class="pk-empty">打开失败：${String(e).slice(0, 120)}</div>`;
       return;
     }
     list.innerHTML = "";
@@ -1161,7 +1161,7 @@ async function closeTab(p: string) {
   const pv = ctxPreviews().get(p);
   if (!d && !pv) return;
   if (d && editor.isDirty(d)) {
-    const r = await ask("未保存的更改", `“${baseName(p)}” 有未保存的更改，要保存吗？`, [
+    const r = await ask("未保存的更改", `「${baseName(p)}」有未保存的更改，是否保存？`, [
       { label: "保存", value: "save", primary: true },
       { label: "不保存", value: "discard" },
       { label: "取消", value: "cancel" },
@@ -1290,7 +1290,7 @@ function tabMenu(p: string): MenuItem[] {
   if (!host) {
     items.push("sep", {
       label: "在资源管理器中显示",
-      run: () => { void invoke("fs_reveal", { path: p }).catch((err) => setMsg(`打不开：${err}`)); },
+      run: () => { void invoke("fs_reveal", { path: p }).catch((err) => setMsg(`打开失败：${err}`)); },
     });
   }
   return items;
@@ -1359,7 +1359,7 @@ async function mountDiff(t: DiffTab) {
     modified: monaco.editor.createModel(t.newText, undefined, monaco.Uri.parse(`inmemory://proposed/${t.id}`)),
   };
   diffEd.setModel(diffModel);
-  $<HTMLSpanElement>("#st-msg").textContent = `${t.path}（对照，只读）`;
+  $<HTMLSpanElement>("#st-msg").textContent = `${t.path}（对照视图，只读）`;
 }
 
 /** 开一个 diff 标签（同一个文件已有就复用，换成新内容） */
@@ -1507,7 +1507,7 @@ function renderTabs(activePath?: string) {
     name.append(ico, document.createTextNode(t.title));
     name.style.overflow = "hidden";
     name.style.textOverflow = "ellipsis";
-    bindTip(el, name, () => `${relPath(t.path)}（对照）`, true);
+    bindTip(el, name, () => `${relPath(t.path)}（对照视图）`, true);
     const x = document.createElement("span");
     x.className = "x";
     x.textContent = "✕";
@@ -1711,14 +1711,14 @@ async function openFile(path: string, line?: number, focus = true) {
   try {
     const c = curCtx();
     // 大文件读盘 + 过 IPC 要一阵子（75MB 约 3 秒），先说一声，别让人以为没反应
-    setMsg(`正在打开 ${baseName(path)}…`);
+    setMsg(`正在打开 ${baseName(path)}`);
     const res = await invoke<ReadFile>("read_file", { host: c.host, port: c.port, path });
     if (res.binary) {
       // 跟 VS Code 一样先问一句：直接摊开是一屏乱码，保存还会把原文件写坏
       const yes = await ask(
-        "无法在编辑器中显示",
-        `「<b>${baseName(path)}</b>」是二进制文件，或者用了不受支持的编码。<br>` +
-          `强行打开只会看到乱码，保存也会破坏原文件，所以打开后是只读的。`,
+        "无法以文本方式打开",
+        `「<b>${baseName(path)}</b>」是二进制文件或使用了不支持的编码。<br>` +
+          `强行打开只会显示乱码，保存还会损坏原文件，因此将以只读方式打开。`,
         [
           { label: "取消", value: "no" },
           { label: "仍然打开", value: "ok", primary: true },
@@ -1736,8 +1736,8 @@ async function openFile(path: string, line?: number, focus = true) {
       return;
     }
     const d = editor.open(path, res.content, res.mtime, c.host, c.port, res.encoding, !!res.huge || !!res.binary, focus);
-    if (res.binary) setMsg(`${baseName(path)} 是二进制文件，已只读打开`);
-    else if (d.ansi) setMsg(`${baseName(path)} 里的 ANSI 颜色码已去掉（保存会连着它们一起写掉）`);
+    if (res.binary) setMsg(`${baseName(path)} 不是文本文件，已以只读方式打开`);
+    else if (d.ansi) setMsg(`已去除 ${baseName(path)} 中的 ANSI 颜色码（保存时一并写回）`);
     // 被动打开时可能没切过去（见 editor.show），那就别抢着滚动/高亮标签
     const shown = editor.current()?.path === path;
     if (line && shown) editor.revealLine(line);
@@ -1801,13 +1801,13 @@ function imgFit(v: ImgView) {
 
 /** 图片预览标签：自带尺寸/缩放比和 Ctrl+滚轮缩放 */
 async function openImageTab(path: string, ext: string) {
-  setMsg(`正在载入图片 ${baseName(path)}…`);
+  setMsg(`正在载入图片 ${baseName(path)}`);
   let b64: string;
   try {
     const c = curCtx();
     b64 = await invoke<string>("read_binary", { host: c.host, port: c.port, path });
   } catch (e) {
-    setMsg(`图片打不开：${e}`);
+    setMsg(`图片加载失败：${e}`);
     return;
   }
   const mime = ext === "svg" ? "image/svg+xml" : `image/${ext === "jpg" ? "jpeg" : ext}`;
@@ -1916,7 +1916,7 @@ async function openVideoTab(path: string) {
     if (closed) return; // 已经关掉了（清 src 也会触发 error，别在那里捣乱）
     const e = document.createElement("div");
     e.className = "err";
-    e.textContent = `${why}\n可以${c.host ? "先下载到本机，然后" : ""}用系统播放器看。`;
+    e.textContent = `${why}\n\n${c.host ? "可先下载到本机，再用系统播放器打开。" : "可用系统播放器打开此文件。"}`;
     const btn = document.createElement("button");
     btn.className = "mini";
     btn.textContent = c.host ? "下载到本机…" : "用系统程序打开";
@@ -1928,7 +1928,7 @@ async function openVideoTab(path: string) {
     const code = v.error?.code;
     if (closed) return;
     lastError = `video ${path}: code ${code}`;
-    fail(code === 4 ? "WebView2 找不到可播放的编码（H.264 / VP8 / VP9 / AV1 以外的格式放不了）。" : "这个视频打不开。");
+    fail(code === 4 ? "当前环境不支持该视频的编码格式（仅支持 H.264、VP8、VP9、AV1）。" : "无法播放此视频。");
   };
   v.onloadedmetadata = label;
   bd.appendChild(v);
@@ -1946,7 +1946,7 @@ async function openVideoTab(path: string) {
     },
   };
   openPreview(pv);
-  setMsg(`${path}${c.host ? "（流式播放，不占本地磁盘）" : ""}`);
+  setMsg(`${path}${c.host ? "（流式播放，不占用本机磁盘）" : ""}`);
   // 大小要问一下后端（远端多一个往返），不阻断播放
   void invoke<number>("file_size", { host: c.host, port: c.port, path })
     .then((n) => {
@@ -1989,7 +1989,7 @@ function openVideoFailTab(path: string, why: string) {
   const bd = box.querySelector(".bd") as HTMLElement;
   const e = document.createElement("div");
   e.className = "err";
-  e.textContent = `${why}\n可以${c.host ? "先下载到本机，然后" : ""}用系统播放器看。`;
+  e.textContent = `${why}\n\n${c.host ? "可先下载到本机，再用系统播放器打开。" : "可用系统播放器打开此文件。"}`;
   const btn = document.createElement("button");
   btn.className = "mini";
   btn.textContent = c.host ? "下载到本机…" : "用系统程序打开";
@@ -2001,22 +2001,22 @@ function openVideoFailTab(path: string, why: string) {
 
 async function openAviTab(path: string) {
   const c = curCtx();
-  setMsg(`正在解析 ${baseName(path)}…`);
+  setMsg(`正在解析 ${baseName(path)}`);
   let meta: AviMeta;
   try {
     meta = await invoke<AviMeta>("avi_meta", { host: c.host, port: c.port, path });
   } catch (e) {
-    openVideoFailTab(path, `这个 AVI 打不开：${e}`);
+    openVideoFailTab(path, `打开失败：${e}`);
     return;
   }
   if (!/MJPG|JPEG|LJPG/i.test(meta.codec)) {
-    openVideoFailTab(path, `AVI 里是 ${meta.codec || "未知"} 编码，浏览器解不了（这里只认 MJPEG 的 AVI）。`);
+    openVideoFailTab(path, `此 AVI 使用 ${meta.codec || "未知"} 编码，暂仅支持 MJPEG 编码的 AVI。`);
     return;
   }
   const fps = meta.fps > 0 ? meta.fps : 25;
   const total = meta.frames;
   if (!total) {
-    openVideoFailTab(path, "这个 AVI 里没有视频帧。");
+    openVideoFailTab(path, "此 AVI 中不含视频帧。");
     return;
   }
   const batch = Math.max(12, Math.min(200, Math.round(fps * 2)));
@@ -2026,7 +2026,7 @@ async function openAviTab(path: string) {
   box.className = "pv video-view avi-view";
   box.innerHTML =
     `<div class="hd"><span class="tag">MJPEG</span><span class="spacer"></span><span class="sz"></span></div>` +
-    `<div class="bd"><canvas></canvas><div class="hint hidden">载入中…</div></div>` +
+    `<div class="bd"><canvas></canvas><div class="hint hidden">正在载入</div></div>` +
     `<div class="ctl"><button class="pp" title="播放 / 暂停">▶</button>` +
     `<input class="seek" type="range" min="0" max="${Math.max(0, total - 1)}" value="0" />` +
     `<span class="time"></span></div>`;
@@ -2098,7 +2098,7 @@ async function openAviTab(path: string) {
       if (cache.has(Math.floor(t))) hint.classList.add("hidden");
     } catch (e) {
       if (!closed) {
-        setMsg(`取帧失败：${e}`);
+        setMsg(`读取帧失败：${e}`);
         pause();
       }
     } finally {
@@ -2172,7 +2172,7 @@ async function openAviTab(path: string) {
   });
   showTime();
   void fetchFrom(0); // 先取第一屏，别让人对着黑屏
-  setMsg(`${path}（MJPEG 逐帧播放${meta.audio ? "，不含声音" : ""}）`);
+  setMsg(`${path}（MJPEG 逐帧播放${meta.audio ? "，无声音" : ""}）`);
 }
 
 // ---------- 大文件预览：只画看得见的那几十行，几百万行的日志也不卡 ----------
@@ -2303,14 +2303,14 @@ function tvFindStep(v: TextView, dir: number) {
 
 async function openTextTab(path: string, content: string, size: number, line?: number) {
   const text = languageOf(path) === "plaintext" ? stripAnsi(content) : content;
-  setMsg(`正在排版 ${baseName(path)}…`);
+  setMsg(`正在格式化 ${baseName(path)}`);
 
   const box = document.createElement("div");
   box.className = "pv text-view";
   box.tabIndex = 0;
   box.innerHTML =
     `<div class="hd"><span class="tag">大文件 · 只读预览</span><span class="spacer"></span><span class="sz"></span></div>` +
-    `<div class="find hidden"><input placeholder="在当前文件里查找…" spellcheck="false" /><span class="info"></span></div>` +
+    `<div class="find hidden"><input placeholder="在当前文件中查找…" spellcheck="false" /><span class="info"></span></div>` +
     `<div class="bd"><div class="gut"><div class="grows"></div></div><div class="sc"><div class="sizer"></div><div class="rows"></div></div></div>`;
   const sz = box.querySelector(".sz") as HTMLElement;
   const sc = box.querySelector(".sc") as HTMLElement;
@@ -2401,7 +2401,7 @@ async function openTextTab(path: string, content: string, size: number, line?: n
   tvPaint(v);
   if (line && line > 1) tvScrollTo(v, line - 1);
   box.focus();
-  setMsg(`${path} · ${starts.length.toLocaleString()} 行（只读预览，Ctrl+F 查找）`);
+  setMsg(`${path} · ${starts.length.toLocaleString()} 行 · 只读预览（Ctrl+F 查找）`);
 }
 
 function b64ToBuffer(b64: string): ArrayBuffer {
@@ -2419,9 +2419,9 @@ function b64ToBuffer(b64: string): ArrayBuffer {
 async function openDocTab(path: string, ext: string) {
   if (ext === "doc" || ext === "ppt") {
     const go = await ask(
-      "无法预览这种格式",
-      `「<b>${baseName(path)}</b>」是老版 .${ext} 二进制格式，只有 .docx / .pptx 能预览。<br>` +
-        `要现在用系统程序打开吗？`,
+      "此格式暂不支持预览",
+      `「<b>${baseName(path)}</b>」为旧版 .${ext} 二进制格式，仅 .docx 与 .pptx 支持预览。<br>` +
+        `是否用系统程序打开？`,
       [
         { label: "取消", value: "no" },
         { label: "用系统程序打开", value: "ok", primary: true },
@@ -2462,7 +2462,7 @@ async function openDocTab(path: string, ext: string) {
       naturalW = 0;
     },
   });
-  setMsg(`正在解析 ${baseName(path)}…`);
+  setMsg(`正在解析 ${baseName(path)}`);
   try {
     const b64 = await invoke<string>("read_binary", { host: c.host, port: c.port, path });
     const buf = b64ToBuffer(b64);
@@ -2531,10 +2531,10 @@ async function openDocTab(path: string, ext: string) {
 /** 甩给系统默认程序（Word / WPS / PowerPoint…），NifeCode 自己不占内存 */
 function openExternal(path: string) {
   if (host) {
-    setMsg("远端文件没法用本机程序打开，先下载下来");
+    setMsg("远端文件无法用本机程序打开，请先下载到本机");
     return;
   }
-  void invoke("fs_open", { path }).catch((e) => setMsg(`打不开：${e}`));
+  void invoke("fs_open", { path }).catch((e) => setMsg(`无法用系统程序打开：${e}`));
 }
 
 // ---------- Markdown 实时预览 ----------
@@ -2574,7 +2574,7 @@ function toggleMdPreview() {
   const d = editor.current();
   if (!d) return;
   if (!isMarkdown(d.path)) {
-    setMsg("Markdown 预览只能用在 .md 文件上");
+    setMsg("Markdown 预览仅适用于 .md 文件");
     return;
   }
   const el = document.createElement("div");
@@ -2785,7 +2785,7 @@ function treeMenu(e: Entry, paths: string[]): MenuItem[] {
     { label: "在文件夹中搜索…", run: () => searchInFolder(e.path) }
   );
   items.push(
-    { label: multi ? `复制 ${paths.length} 个路径` : "复制绝对路径", run: () => copyText(paths.join("\n")) },
+    { label: multi ? `复制 ${paths.length} 个路径` : "复制路径", run: () => copyText(paths.join("\n")) },
     ...(multi ? [] : [{ label: "复制相对路径", run: () => copyText(relPath(e.path)) } as MenuItem]),
     "sep",
     { label: multi ? `复制 ${paths.length} 项` : "复制", run: () => setClip(paths, false) },
@@ -2797,7 +2797,7 @@ function treeMenu(e: Entry, paths: string[]): MenuItem[] {
   );
   // 浏览器/资源管理器定位只有本机有
   if (!host) {
-    items.push({ label: "在资源管理器中显示", run: () => { void invoke("fs_reveal", { path: e.path }).catch((err) => setMsg(`打不开：${err}`)); } });
+    items.push({ label: "在资源管理器中显示", run: () => { void invoke("fs_reveal", { path: e.path }).catch((err) => setMsg(`打开失败：${err}`)); } });
     if (!e.is_dir) items.push({ label: "用系统程序打开", run: () => openExternal(e.path) });
   }
   // 下载：只给文件（文件夹先不做整体打包）；多选时把夹在里面的文件夹跳过
@@ -2818,7 +2818,7 @@ function treeMenu(e: Entry, paths: string[]): MenuItem[] {
 async function copyText(text: string) {
   try {
     await writeText(text);
-    setMsg(`已复制：${text}`);
+    setMsg("已复制到剪贴板");
   } catch (e) {
     setMsg(`复制失败：${e}`);
   }
@@ -2903,7 +2903,7 @@ async function renameEntry(path: string) {
 
 async function deleteEntry(paths: string[]) {
   const one = paths.length === 1;
-  const r = await ask("删除", `确定删除${one ? `「${baseName(paths[0])}」` : `这 ${paths.length} 项`}？<br/><span style="color:#e2c08d">远程目录会递归删除，不可恢复。</span>`, [
+  const r = await ask("删除", `确定删除${one ? `「${baseName(paths[0])}」` : `所选的 ${paths.length} 项`}？<br/><span style="color:#e2c08d">远端目录会递归删除，且无法恢复。</span>`, [
     { label: "删除", value: "ok", primary: true },
     { label: "取消", value: "no" },
   ]);
@@ -2917,7 +2917,7 @@ async function deleteEntry(paths: string[]) {
       gone.push(p);
       done += 1;
     } catch (err) {
-      setMsg(`删除失败：${baseName(p)} —— ${err}`);
+      setMsg(`删除失败：${baseName(p)}（${err}）`);
     }
   }
   closeGone(gone);
@@ -2959,7 +2959,7 @@ async function downloadEntries(paths: string[]) {
       to = Array.isArray(dir) ? dir[0] : dir;
     }
   } catch (e) {
-    setMsg(`打不开文件选择器：${e}`);
+    setMsg(`无法打开文件选择器：${e}`);
     return;
   }
   if (!to) return;
@@ -2970,7 +2970,7 @@ async function downloadEntries(paths: string[]) {
     if (parent) ls.set(DL_DIR_KEY, parent);
   }
 
-  setMsg(remote ? `正在下载 ${paths.length} 个文件…` : `正在复制 ${paths.length} 个文件…`);
+  setMsg(remote ? `正在下载 ${paths.length} 个文件` : `正在复制 ${paths.length} 个文件`);
   const saved: string[] = [];
   const failed: string[] = [];
   for (const p of paths) {
@@ -2983,11 +2983,11 @@ async function downloadEntries(paths: string[]) {
   }
   const verb = remote ? "下载" : "复制";
   if (!saved.length) {
-    setMsg(`${verb}失败 —— ${failed.join("；")}`);
+    setMsg(`${verb}失败：${failed.join("；")}`);
     return;
   }
   const where = saved.length === 1 ? saved[0] : `${to}（${saved.length} 个）`;
-  setMsg(`已${verb}到 ${where}${failed.length ? `；${failed.length} 个失败：${failed.join("；")}` : ""}`);
+  setMsg(`已${verb}到 ${where}${failed.length ? `；${failed.length} 项失败：${failed.join("；")}` : ""}`);
 }
 
 async function pasteInto(dir: string) {
@@ -2995,19 +2995,19 @@ async function pasteInto(dir: string) {
   // 内部复制会把路径写成文本、抹掉旧的 CF_HDROP，两边不会打架
   const ext = await invoke<string[]>("clip_files").catch(() => [] as string[]);
   if (ext.length) {
-    if (host !== null) { setMsg("从外面复制的文件只能粘到本机工作区"); return; }
+    if (host !== null) { setMsg("从系统复制的文件仅能粘贴到本机工作区"); return; }
     clip = { paths: ext, host: null, port, cut: false };
   }
-  if (!clip) { setMsg("剪贴板里没有文件"); return; }
+  if (!clip) { setMsg("剪贴板中没有文件"); return; }
   // 剪贴板带着来源连接：本地标签里复制的文件不应该被粘到远端目录去
-  if (clip.host !== host) { setMsg("剪贴板里的文件来自另一个连接，切回那个标签再粘"); return; }
+  if (clip.host !== host) { setMsg("剪贴板中的文件来自其他连接，请切回对应标签页后再粘贴"); return; }
   const { cut, host: host_, port: port_ } = clip;
   const cmd = cut ? "fs_rename" : "fs_copy";
   const key = (p: string) => (host_ === null ? cleanPath(p).toLowerCase() : cleanPath(p));
   // 剪切到原目录是空操作；复制到原目录则要换个名字（.env → .env.cp），不能盖掉自己
   const from = clip.paths.filter((p) => !(cut && key(parentOf(p)) === key(dir)));
   if (!from.length) {
-    setMsg("目标就是原位置");
+    setMsg("目标位置与原位置相同");
     return;
   }
 
@@ -3035,11 +3035,11 @@ async function pasteInto(dir: string) {
       done += 1;
       if (name !== baseName(p)) renamed.push(`${baseName(p)} → ${name}`);
     } catch (err) {
-      setMsg(`粘贴失败：${baseName(p)} —— ${err}`);
+      setMsg(`粘贴失败：${baseName(p)}（${err}）`);
     }
   }
   if (!done) return;
-  setMsg(`${cut ? "已移动" : "已复制"} ${done} 项到 ${dir}${renamed.length ? `（重名改叫：${renamed.join("、")}）` : ""}`);
+  setMsg(`${cut ? "已移动" : "已复制"} ${done} 项到 ${dir}${renamed.length ? `（重名项已改名为：${renamed.join("、")}）` : ""}`);
   if (cut) clip = null;
   fileCache = null;
   await refreshTree();
@@ -3373,7 +3373,7 @@ async function openLocalEntryTab(path: string) {
   const dup = contexts.find((c) => c.kind === "local" && ctxHasPath(c, path));
   if (dup) {
     if (dup.id !== activeId) switchContext(dup.id);
-    setMsg(`「${dup.label}」已经开着了`);
+    setMsg(`「${dup.label}」已打开`);
     return;
   }
   const cur = curCtx();
@@ -3383,7 +3383,7 @@ async function openLocalEntryTab(path: string) {
     if (!isWsFile(path)) {
       const other = await invoke<string | null>("window_claim_root", { id: WIN, host: null, root: path, check: true }).catch(() => null);
       if (other) {
-        setMsg("这个项目已经在另一个窗口打开了，已经切过去");
+        setMsg("该工作区已在另一个窗口打开，已切换到该窗口");
         return;
       }
     }
@@ -3434,11 +3434,11 @@ async function openRoot(path: string, ws?: CtxWs) {
       dup.ws = ws;
       applyCtxSettings(dup);
     }
-    setMsg(`这个文件夹已经开在「${dup.label}」标签里`);
+    setMsg(`此文件夹已在「${dup.label}」标签页中打开`);
     return;
   }
   if (!(await claimRoot(path))) {
-    setMsg("这个项目已经在另一个窗口打开了，已经切过去");
+    setMsg("该工作区已在另一个窗口打开，已切换到该窗口");
     return;
   }
   const c = curCtx();
@@ -3524,12 +3524,12 @@ async function addFolderToWorkspace() {
   if (isWsFile(dir)) return void openRoot(dir);
   const c = curCtx();
   if (ctxRoots(c).some((r) => r.path === dir)) {
-    setMsg("这个文件夹已经在当前工作区里了");
+    setMsg("此文件夹已在当前工作区中");
     return;
   }
   // 普通文件夹加第二个根 = 变成（未命名）工作区，和 VS Code 一样；本来就是工作区的保留原配置
   await applyRoots(c, [...ctxRoots(c), { path: dir }], c.label, c.ws ?? {}, true);
-  setMsg(`已添加文件夹：${dir}（这个标签现在是一个工作区）`);
+  setMsg(`已添加文件夹：${dir}（此标签页现为工作区）`);
 }
 
 /** 一个路径相对另一个目录的写法（写工作区文件时用，跨盘/不在下面就直接给绝对路径） */
@@ -3549,7 +3549,7 @@ async function saveWorkspace(file?: string) {
   const c = curCtx();
   const roots = ctxRoots(c);
   if (!roots.length) {
-    setMsg("当前没有打开文件夹");
+    setMsg("当前未打开文件夹");
     return;
   }
   const target = file ?? c.ws?.file;
@@ -3597,7 +3597,7 @@ async function saveWorkspace(file?: string) {
 async function saveWorkspaceAs() {
   const c = curCtx();
   if (!ctxRoots(c).length) {
-    setMsg("当前没有打开文件夹");
+    setMsg("当前未打开文件夹");
     return;
   }
   const dir = await pickFolder(root ?? undefined, connArg(), { okText: "保存到这里", title: "将工作区另存为（选择保存位置）" });
@@ -3624,7 +3624,7 @@ async function removeRootFromWorkspace(p: string) {
 function closeFolder() {
   const c = curCtx();
   if (!ctxRoots(c).length) {
-    setMsg("当前没有打开文件夹");
+    setMsg("当前未打开文件夹");
     return;
   }
   root = null;
@@ -3660,7 +3660,7 @@ async function saveAll() {
     }
   }
   renderTabs(editor.current()?.path);
-  setMsg(bad ? `保存完成，${bad} 个失败` : `已保存 ${paths.length} 个文件`);
+  setMsg(bad ? `已保存 ${paths.length - bad} 个文件，${bad} 个失败` : `已保存 ${paths.length} 个文件`);
 }
 
 /** VS Code 的工作区文件（.code-workspace） */
@@ -3713,7 +3713,7 @@ async function openWorkspaceFile(file: string) {
     const res = await invoke<ReadFile>("read_file", { host: c0.host, port: c0.port, path: file });
     ws = parseJsonc(res.content) as typeof ws;
   } catch (e) {
-    setMsg(`工作区文件读不出来：${String(e).slice(0, 120)}`);
+    setMsg(`工作区文件读取失败：${String(e).slice(0, 120)}`);
     return;
   }
   const dir = parentOf(file);
@@ -3730,7 +3730,7 @@ async function openWorkspaceFile(file: string) {
     list.push({ path: /^[A-Za-z]:[\\/]|^\//.test(p) ? cleanPath(p) : joinPath(dir, p), name: f.name });
   }
   if (!list.length) {
-    setMsg(skipped ? "这个工作区文件的 folders 只有 uri（远程工作区），暂时支持不了" : "这个工作区文件里没有 folders（VS Code 的 folders 数组是空的）");
+    setMsg(skipped ? "该工作区文件仅包含 uri 形式的 folders（远端工作区），暂不支持" : "该工作区文件未包含任何 folders");
     return;
   }
   const raw = (ws.settings ?? {}) as Record<string, unknown>;
@@ -3758,7 +3758,7 @@ async function openWorkspaceFile(file: string) {
     same.label = label;
     applyCtxSettings(same);
     renderCtxBar();
-    setMsg(`工作区「${label}」已经开着`);
+    setMsg(`工作区「${label}」已打开`);
     return;
   }
   // 当前标签还是空的就用它；已经在用就用它自己的东西，不抢（否则等于把人家正在改的项目换掉）
@@ -3768,11 +3768,11 @@ async function openWorkspaceFile(file: string) {
     switchContext(c.id);
   }
   if (!(await claimRoot(list[0].path))) {
-    setMsg("这个项目已经在另一个窗口打开了，已经切过去");
+    setMsg("该工作区已在另一个窗口打开，已切换到该窗口");
     return;
   }
   await applyRoots(c, list, label, st);
-  setMsg(`工作区「${label}」：${list.length} 个文件夹${skipped ? `（${skipped} 个 uri 文件夹跳过）` : ""}`);
+  setMsg(`工作区「${label}」：${list.length} 个文件夹${skipped ? `（已跳过 ${skipped} 个 uri 文件夹）` : ""}`);
 }
 
 // ---------- 终端 ----------
@@ -3877,7 +3877,7 @@ function renderSsh() {
   list.innerHTML = "";
   const profiles = sshProfiles();
   if (profiles.length === 0) {
-    list.innerHTML = `<div class="sr-count">还没有保存的连接，点右上角 ＋ 新建</div>`;
+    list.innerHTML = `<div class="sr-count">暂无保存的连接，点击右上角 ＋ 新建</div>`;
     return;
   }
   for (const p of profiles) {
@@ -3901,7 +3901,7 @@ function renderSsh() {
     del.title = "删除";
     del.onclick = async (e) => {
       e.stopPropagation();
-      const r = await ask("删除连接", `确定删除“${p.name}”？`, [
+      const r = await ask("删除连接", `确定删除「${p.name}」？`, [
         { label: "删除", value: "yes", primary: true },
         { label: "取消", value: "no" },
       ]);
@@ -3922,13 +3922,13 @@ async function editProfile(existing?: SshProfile) {
   const r = await ask(
     existing ? "编辑连接" : "新建连接",
     `<label>名称</label><input id="pf-name" value="${(existing?.name ?? "").replace(/"/g, "&quot;")}" placeholder="GPU 服务器" />
-     <label>主机（user@host 或 ~/.ssh/config 里的别名）</label><input id="pf-target" value="${(existing?.target ?? "").replace(/"/g, "&quot;")}" placeholder="root@10.0.0.5" />
+     <label>主机（user@host 或 ~/.ssh/config 中的别名）</label><input id="pf-target" value="${(existing?.target ?? "").replace(/"/g, "&quot;")}" placeholder="root@10.0.0.5" />
      <label>端口</label><input id="pf-port" value="${existing?.port ?? 22}" />
-     <label>私钥路径（可选，留空则用 ~/.ssh/config 或 ssh-agent）</label><input id="pf-key" value="${(existing?.key ?? "").replace(/"/g, "&quot;")}" placeholder="C:/Users/me/.ssh/id_gpu" />
-     <label>密码（${existing?.pw ? "已保存，留空则保持不变" : "可选，存进 Windows 凭据管理器"}）</label><input id="pf-pass" type="password" value="" placeholder="••••••" />
+     <label>私钥路径（可选，留空则使用 ~/.ssh/config 或 ssh-agent）</label><input id="pf-key" value="${(existing?.key ?? "").replace(/"/g, "&quot;")}" placeholder="C:/Users/me/.ssh/id_gpu" />
+     <label>密码（${existing?.pw ? "已保存，留空则保持不变" : "可选，保存到 Windows 凭据管理器"}）</label><input id="pf-pass" type="password" value="" placeholder="••••••" />
      <div style="margin-top:10px;font-size:12px;color:#8c8c8c">
-       密码存在 Windows 凭据管理器（DPAPI 保护，只有你这个 Windows 用户能解），不会写进 localStorage。
-       有密码时 ssh 会通过自带的 askpass 助手自动填，文件读写/终端/端口转发都生效。
+       密码保存在 Windows 凭据管理器中（受 DPAPI 保护，仅当前 Windows 用户可读取），不会写入配置文件。
+       文件读写、终端与端口转发会通过 askpass 自动填入密码。
      </div>`,
     [{ label: existing ? "保存" : "保存并连接", value: "ok", primary: true }, { label: "取消", value: "cancel" }]
   );
@@ -3938,7 +3938,7 @@ async function editProfile(existing?: SshProfile) {
   const portNum = parseInt($<HTMLInputElement>("#modal #pf-port").value || "22", 10);
   const key = $<HTMLInputElement>("#modal #pf-key").value.trim();
   const pass = $<HTMLInputElement>("#modal #pf-pass").value;
-  if (!name || !target) { setMsg("名称和主机都要填"); return; }
+  if (!name || !target) { setMsg("名称和主机为必填项"); return; }
   const finalPort = portNum || 22;
   let hasPw = existing?.pw ?? false;
   if (pass) {
@@ -3946,7 +3946,7 @@ async function editProfile(existing?: SshProfile) {
       await invoke("ssh_save_password", { target, port: finalPort, password: pass });
       hasPw = true;
     } catch (e) {
-      await ask("保存密码失败", String(e), [{ label: "好", value: "ok", primary: true }]);
+      await ask("保存密码失败", String(e), [{ label: "确定", value: "ok", primary: true }]);
       return;
     }
   }
@@ -3994,12 +3994,12 @@ async function connectProfile(p: SshProfile, retried = false) {
     applyActive();
     bindTermSet(); // 连上就直接用这台机器的终端，不用再手点一下标签
     renderCtxBar();
-    setConnLabel("连接中…");
+    setConnLabel("连接中");
     renderSsh();
     $("#tree").innerHTML = "";
     expanded.clear();
     clearSel();
-    setMsg(`正在连接 ${p.name}（${p.target}）…`);
+    setMsg(`正在连接 ${p.name}（${p.target}）`);
     try {
       await invoke("ssh_set_identity", { target: p.target, port: p.port, key: p.key ?? null });
       // 前端兜个底：即使后端出意外，20 秒后也不再等
@@ -4037,12 +4037,12 @@ async function connectProfile(p: SshProfile, retried = false) {
       // 让用户一键删掉 host:port 这一条再试，别去手动编辑 known_hosts
       if (!retried && /host key verification failed|IDENTIFICATION HAS CHANGED|Host key for .* has changed/i.test(msg)) {
         const fix = await ask(
-          "这台主机的密钥对不上",
-          `NifeCode 自己的 known_hosts 里 <b>${p.target}:${p.port}</b> 记的是另一台机器的密钥（同一个 IP 换端口/机器重装都会这样）。<br>` +
-            `删掉这条记录后重连吗？只会删这一条，别的机器不受影响。`,
+          "主机密钥不匹配",
+          `本机 known_hosts 中 <b>${p.target}:${p.port}</b> 记录的密钥与当前主机不一致（同一 IP 更换端口或重装系统都会出现）。<br>` +
+            `是否删除该记录并重新连接？仅删除这一条，其他主机不受影响。`,
           [
             { label: "取消", value: "no" },
-            { label: "删掉并重连", value: "ok", primary: true },
+            { label: "删除并重连", value: "ok", primary: true },
           ]
         );
         if (fix === "ok") {
@@ -4053,14 +4053,14 @@ async function connectProfile(p: SshProfile, retried = false) {
             return; // finally 里会放开 connecting
           }
           connecting = false; // 让下面的重连能进去
-          setMsg("已清掉旧的主机密钥记录，正在重连…");
+          setMsg("已删除旧的主机密钥记录，正在重新连接");
           await connectProfile(p, true);
           return;
         }
       }
       await ask("连接失败", `${p.target}:${p.port}
 
-${msg}`, [{ label: "好", value: "ok", primary: true }]);
+${msg}`, [{ label: "确定", value: "ok", primary: true }]);
     }
   } finally {
     connecting = false;
@@ -4165,7 +4165,7 @@ async function fillRepoPicker(): Promise<string[]> {
   if (repos.length === 0) {
     const o = document.createElement("option");
     o.value = "";
-    o.textContent = "（没找到 git 仓库）";
+    o.textContent = "（未找到 Git 仓库）";
     sel.appendChild(o);
   }
   sel.value = repos.includes(want) ? want : repos[0] ?? "";
@@ -4186,7 +4186,7 @@ function renderGit(info: GitInfo | null) {
   const list = $("#scm-list");
   list.innerHTML = "";
   if (!info) { branch.textContent = "—"; return; }
-  if (!info.repo) { branch.textContent = "不是 git 仓库"; return; }
+  if (!info.repo) { branch.textContent = "当前文件夹不是 Git 仓库"; return; }
   branch.textContent = `⎇ ${info.branch || "(空仓库)"} · ${info.files.length} 个变更`;
   const base = cwd ?? root!;
   // 和 VS Code 一样分两块：进了暂存区的放上面，还没暂存的（含未跟踪）放下面
@@ -4195,7 +4195,7 @@ function renderGit(info: GitInfo | null) {
   if (staged.length) {
     list.append(
       scmSec("已暂存的更改", staged.length, [
-        { label: "↺", title: "全部还原（退回上次提交）", fn: () => void revertGit(staged) },
+        { label: "↺", title: "全部还原（恢复到上次提交）", fn: () => void revertGit(staged) },
         { label: "−", title: "全部取消暂存", fn: () => void gitOp("git_unstage", staged.map((f) => f.path)) },
       ]),
     );
@@ -4267,7 +4267,7 @@ function scmRow(f: GitFile, kind: "staged" | "changes", cwd: string) {
   } else {
     row.append(scmAct("＋", "暂存这个文件", () => void gitOp("git_stage", [f.path])));
     // 暂存不影响工作区，两种操作各管一半：放弃只丢还没暂存的那部分
-    row.append(scmAct("↩", "放弃未暂存的更改（不能撤销）", () => void discardGit([f])));
+    row.append(scmAct("↩", "放弃未暂存的更改（不可撤销）", () => void discardGit([f])));
   }
   row.onclick = open;
   // 悬停按钮不明显，右键菜单里把同一套操作再摆一遍
@@ -4281,7 +4281,7 @@ function scmRow(f: GitFile, kind: "staged" | "changes", cwd: string) {
         ? { label: "取消暂存", run: () => void gitOp("git_unstage", [f.path]) }
         : { label: "暂存", run: () => void gitOp("git_stage", [f.path]) },
       kind === "staged"
-        ? { label: "还原文件", run: () => void revertGit([f]) }
+        ? { label: "还原此文件", run: () => void revertGit([f]) }
         : { label: "放弃未暂存的更改", run: () => void discardGit([f]) },
     ]);
   };
@@ -4320,7 +4320,7 @@ async function askGit(title: string, files: GitFile[], why: string) {
 
 /** 放弃：只丢还没暂存过的那部分，暂存区里的不动 */
 async function discardGit(files: GitFile[]) {
-  if (!(await askGit("放弃更改", files, "这些文件还没暂存过的改动会被丢掉，不能撤销："))) return;
+  if (!(await askGit("放弃更改", files, "以下文件未暂存的更改将被丢弃，且不可撤销："))) return;
   const untracked = files.filter((f) => f.status === "??").map((f) => f.path);
   const tracked = files.filter((f) => f.status !== "??").map((f) => f.path);
   try {
@@ -4333,7 +4333,7 @@ async function discardGit(files: GitFile[]) {
 
 /** 还原文件：索引和工作区一起退回 HEAD；HEAD 里没有它（新增/重命名）的只能取消暂存 */
 async function revertGit(files: GitFile[]) {
-  if (!(await askGit("还原文件", files, "这些文件会退回上次提交的版本，暂存区和工作区的改动都会丢，不能撤销："))) return;
+  if (!(await askGit("还原文件", files, "以下文件将恢复到上次提交的版本，暂存区与工作区的更改都会丢失，且不可撤销："))) return;
   const back = files.filter((f) => f.status[0] !== "A" && f.status[0] !== "R").map((f) => f.path);
   const added = files.filter((f) => f.status[0] === "A" || f.status[0] === "R").map((f) => f.path);
   try {
@@ -4348,14 +4348,14 @@ async function revertGit(files: GitFile[]) {
 async function loadGit() {
   if (!root) { renderGit(null); return; }
   const label = $<HTMLSpanElement>("#scm-branch");
-  if (label.textContent === "—") label.textContent = "读取中…";
+  if (label.textContent === "—") label.textContent = "读取中";
   try {
     await fillRepoPicker();
     const cwd = gitCwd()!;
     const info = await invoke<GitInfo>("git_info", { ...connArg(), cwd });
     renderGit(info);
   } catch (e) {
-    $<HTMLSpanElement>("#scm-branch").textContent = `git 出错：${e}`;
+    $<HTMLSpanElement>("#scm-branch").textContent = `Git 出错：${e}`;
   }
 }
 
@@ -4374,7 +4374,7 @@ async function doCommit(push = false) {
   if (!root) return;
   const box = $<HTMLTextAreaElement>("#scm-msg");
   const message = box.value.trim();
-  if (!message) { setMsg("提交信息不能为空"); return; }
+  if (!message) { setMsg("请填写提交信息"); return; }
   try {
     const hash = await invoke<string>("git_commit", { ...connArg(), cwd: gitCwd()!, message });
     box.value = "";
@@ -4394,11 +4394,11 @@ async function doPush(hash = "") {
   const cwd = gitCwd()!;
   try {
     const remotes = await invoke<string[]>("git_remotes", { ...connArg(), cwd });
-    if (!remotes.length) { setMsg(`${lead}这个仓库没有配置 remote，推不了`); return; }
+    if (!remotes.length) { setMsg(`${lead}此仓库未配置 remote，无法推送`); return; }
     let targets = remotes;
     if (remotes.length > 1) {
       const all = `全部（${remotes.join("、")}）`;
-      const r = await ask("推送到哪个 remote", `<p>当前仓库有 ${remotes.length} 个 remote：</p>`, [
+      const r = await ask("选择推送目标", `<p>当前仓库配置了 ${remotes.length} 个 remote：</p>`, [
         { label: all, value: all, primary: true },
         ...remotes.map((x) => ({ label: x, value: x })),
         { label: "取消", value: "cancel" },
@@ -4475,9 +4475,9 @@ function searchInFolder(p: string) {
 async function runSearch() {
   const q = $<HTMLInputElement>("#search-input").value.trim();
   const list = $("#search-list");
-  if (!root) { list.innerHTML = `<div class="sr-empty">先打开一个文件夹再搜</div>`; return; }
-  if (!q) { list.innerHTML = `<div class="sr-empty">输入关键词，回车搜索（当前工作区）</div>`; return; }
-  list.innerHTML = `<div class="sr-empty">搜索中…</div>`;
+  if (!root) { list.innerHTML = `<div class="sr-empty">请先打开文件夹</div>`; return; }
+  if (!q) { list.innerHTML = `<div class="sr-empty">输入关键词后按回车搜索（当前工作区）</div>`; return; }
+  list.innerHTML = `<div class="sr-empty">正在搜索</div>`;
   try {
     // 有范围就只搜那一个文件夹，否则多根工作区的每个根都搜，结果合在一起
     const bases = searchScope ? [searchScope] : ctxRoots().map((r) => r.path);
@@ -4510,7 +4510,7 @@ function renderSearch(q: string) {
   list.innerHTML = "";
   if (hits.length === 0) {
     list.innerHTML = `<div class="sr-empty"></div>`;
-    list.firstElementChild!.textContent = `没有匹配 “${q}”`;
+    list.firstElementChild!.textContent = `未找到与「${q}」匹配的内容`;
     return;
   }
   // 按文件分组：同一个文件的命中收在一个标题下面（VS Code 的样子）
@@ -4523,7 +4523,7 @@ function renderSearch(q: string) {
   }
   const sum = document.createElement("div");
   sum.className = "sr-sum";
-  sum.textContent = `${hits.length} 处匹配 · ${groups.size} 个文件${hits.length >= 200 ? "（已达上限，只显示前 200 处）" : ""}`;
+  sum.textContent = `${hits.length} 处匹配 · ${groups.size} 个文件${hits.length >= 200 ? "（已达上限，仅显示前 200 处）" : ""}`;
   list.appendChild(sum);
 
   for (const [rel, items] of groups) {
@@ -4554,7 +4554,7 @@ function renderSearch(q: string) {
     if (seReplacing()) {
       const all = document.createElement("button");
       all.className = "sr-act";
-      all.title = "把这个文件里的匹配全部替换掉";
+      all.title = "替换此文件中的全部匹配";
       all.textContent = "⇄";
       all.onclick = (ev) => { ev.stopPropagation(); void replaceInFile(items[0].path); };
       head.appendChild(all);
@@ -4583,7 +4583,7 @@ function renderSearch(q: string) {
       if (seReplacing() && h.len > 0) {
         const one = document.createElement("button");
         one.className = "sr-act";
-        one.title = "只替换这一处";
+        one.title = "仅替换此处";
         one.textContent = "⇄";
         one.onclick = (ev) => { ev.stopPropagation(); void replaceOne(h); };
         row.appendChild(one);
@@ -4640,7 +4640,7 @@ async function replaceOne(h: SearchHit) {
   const to = $<HTMLInputElement>("#replace-input").value;
   const chars = [...h.text];
   const expect = chars.slice(h.col, h.col + h.len).join("");
-  if (!expect) { setMsg("这一处定位不了，重新搜一下再替换"); return; }
+  if (!expect) { setMsg("无法定位此匹配，请重新搜索后再替换"); return; }
   try {
     await invoke("replace_at", {
       ...connArg(),
@@ -4679,7 +4679,7 @@ async function replaceInFile(path: string) {
       only: [relTo(cwd, path)],
     });
     await reloadAfterReplace(changed.map((rel) => absJoin(cwd, rel)));
-    setMsg(changed.length ? `已替换 ${baseName(path)} 里的全部匹配` : "这个文件里没有可替换的了");
+    setMsg(changed.length ? `已替换 ${baseName(path)} 中的全部匹配` : "此文件中已无匹配内容");
     await runSearch();
   } catch (e) {
     setMsg(`替换失败：${e}`);
@@ -4708,13 +4708,13 @@ function markHit(box: HTMLElement, text: string, q: string) {
 async function runReplace() {
   const q = $<HTMLInputElement>("#search-input").value.trim();
   const to = $<HTMLInputElement>("#replace-input").value;
-  if (!root || !q) { setMsg("先在上面填要搜的内容"); return; }
-  const r = await ask("全部替换", `把当前工作区里所有 “${q}” 换成 “${to}”，直接写磁盘，不可撤销。`, [
+  if (!root || !q) { setMsg("请先输入搜索内容"); return; }
+  const r = await ask("全部替换", `将当前工作区中所有「${q}」替换为「${to}」，将直接写入磁盘且不可撤销。`, [
     { label: "替换", value: "ok", primary: true },
     { label: "取消", value: "no" },
   ]);
   if (r !== "ok") return;
-  setMsg("替换中…");
+  setMsg("正在替换");
   try {
     const bases = searchScope ? [searchScope] : ctxRoots().map((r) => r.path);
     const touched: string[] = [];
@@ -4731,7 +4731,7 @@ async function runReplace() {
       touched.push(...changed.map((rel) => absJoin(cwd, rel)));
     }
     await reloadAfterReplace(touched);
-    setMsg(touched.length ? `替换了 ${touched.length} 个文件` : "没有文件被改");
+    setMsg(touched.length ? `已替换 ${touched.length} 个文件` : "没有文件被修改");
     await runSearch();
   } catch (e) {
     setMsg(`替换失败：${e}`);
@@ -4750,16 +4750,16 @@ async function renderForwards() {
 
 async function addForward() {
   if (!host) {
-    await ask("还没连 SSH", "先点 🔌 连上 GPU 服务器，再建端口转发。", [{ label: "好", value: "ok", primary: true }]);
+    await ask("尚未连接 SSH", "请先通过 🔌 连接服务器，再创建端口转发。", [{ label: "确定", value: "ok", primary: true }]);
     return;
   }
   const r = await ask(
     "端口转发",
-    `<label>本地端口</label><input id="fwd-local" value="8888" />
+    `<label>本机端口</label><input id="fwd-local" value="8888" />
      <label>远端主机</label><input id="fwd-rhost" value="127.0.0.1" />
      <label>远端端口</label><input id="fwd-rport" value="8888" />
      <div style="margin-top:10px;font-size:12px;color:#8c8c8c">
-       启动后用浏览器打开 http://127.0.0.1:本地端口 即可访问 ${host} 上的服务。
+       启动后可用浏览器访问 http://127.0.0.1:本机端口 来访问 ${host} 上的服务。
      </div>`,
     [{ label: "启动", value: "ok", primary: true }, { label: "取消", value: "cancel" }]
   );
@@ -4767,13 +4767,13 @@ async function addForward() {
   const local = parseInt($<HTMLInputElement>("#modal #fwd-local").value || "0", 10);
   const rhost = $<HTMLInputElement>("#modal #fwd-rhost").value.trim();
   const rport = parseInt($<HTMLInputElement>("#modal #fwd-rport").value || "0", 10);
-  if (!local || !rport) { setMsg("端口填错了"); return; }
+  if (!local || !rport) { setMsg("端口无效"); return; }
   try {
     const f = await invoke<Forward>("fwd_start", { target: host, port, local, rhost, rport });
     await renderForwards();
     setMsg(`端口转发已启动：http://127.0.0.1:${f.local} → ${f.target}:${f.remote}`);
   } catch (e) {
-    await ask("端口转发失败", String(e), [{ label: "好", value: "ok", primary: true }]);
+    await ask("端口转发失败", String(e), [{ label: "确定", value: "ok", primary: true }]);
   }
 }
 
@@ -4810,11 +4810,11 @@ async function pollExternalChanges() {
           const res = await invoke<ReadFile>("read_file", { host: g.host, port: g.port, path });
           editor.reopen(path, res.content, res.mtime);
           markTabDirty(path, false);
-          setMsg(`外部修改已重载：${baseName(path)}`);
+          setMsg(`已重新加载外部修改：${baseName(path)}`);
         } catch { /* 文件可能被删除 */ }
       } else if (!prompted.has(path)) {
         prompted.add(path);
-        const r = await ask("文件已被外部修改", `“${baseName(path)}” 在磁盘上变了，但你也有未保存的更改。`, [
+        const r = await ask("文件已被外部修改", `「${baseName(path)}」在磁盘上已被修改，同时你也有未保存的更改。`, [
           { label: "用磁盘版本", value: "reload", primary: true },
           { label: "保留我的", value: "keep" },
         ]);
@@ -4837,7 +4837,7 @@ async function openLink(text: string) {
     try {
       await invoke("open_url", { url: text });
     } catch (e) {
-      setMsg(`打不开链接：${e}`);
+      setMsg(`无法打开链接：${e}`);
     }
     return;
   }
@@ -5081,7 +5081,7 @@ async function boot() {
     lastHits = [];
     seCollapsed.clear();
     $<HTMLInputElement>("#search-input").value = "";
-    $("#search-list").innerHTML = `<div class="sr-empty">输入关键词，回车搜索（当前工作区）</div>`;
+    $("#search-list").innerHTML = `<div class="sr-empty">输入关键词后按回车搜索（当前工作区）</div>`;
   };
   $<HTMLButtonElement>("#se-repl-toggle").onclick = () => {
     const row = $("#se-replace");
@@ -5338,7 +5338,7 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
     }
     ev.preventDefault();
     const names = dirty.map(baseName).join("、");
-    const r = await ask("未保存的更改", `这些文件还没保存：${names}`, [
+    const r = await ask("未保存的更改", `以下文件尚未保存：${names}`, [
       { label: "全部保存并关闭", value: "save", primary: true },
       { label: "不保存", value: "discard" },
       { label: "取消", value: "cancel" },
@@ -5346,7 +5346,7 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
     if (r === "cancel") return;
     if (r === "save") {
       for (const p of dirty) await savePath(p);
-      if (editor.dirtyPaths().length) { setMsg("还有文件没存成功，先不关"); return; }
+      if (editor.dirtyPaths().length) { setMsg("仍有文件未能保存，暂不关闭"); return; }
     }
     await getCurrentWindow().destroy();
   });
@@ -5392,7 +5392,7 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
     if (e.key === "F2") {
       e.preventDefault();
       e.stopPropagation();
-      if (sel.size > 1) { setMsg("重命名一次只能改一个"); return; }
+      if (sel.size > 1) { setMsg("重命名仅支持单个文件"); return; }
       void renameEntry([...sel][0]);
     } else {
       if (typing) return; // 在编辑器/终端/输入框里按 Delete 应该删字符
@@ -5467,7 +5467,7 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
         errors.push({ path: p, error: String(err) });
       }
     }
-    if (saved.length) setMsg(`Agent 触发的保存：${saved.length} 个文件`);
+    if (saved.length) setMsg(`已由 Agent 保存 ${saved.length} 个文件`);
     await invoke("bridge_save_result", { res: { ok: errors.length === 0, saved, errors } }).catch(() => {});
   });
   await listen<{ path: string }>("bridge:workspace", (e) => {
@@ -5475,7 +5475,7 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
     void openLocalEntryTab(e.payload.path);
   });
   await listen<{ path: string; oldContent?: string; newContent: string }>("bridge:diff", async (e) => {
-    setMsg(`Agent 提案：${baseName(e.payload.path)}`);
+    setMsg(`Agent 修改提案：${baseName(e.payload.path)}`);
     const cur = editor.docsFor(e.payload.path);
     let old = e.payload.oldContent ?? (cur ? cur.model.getValue() : "");
     if (!e.payload.oldContent && !cur) {
@@ -5505,7 +5505,7 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
   setInterval(() => { void pushBridgeState(); }, 2000);
   setInterval(snapshotDirty, 3000);
 
-  if (!root) setMsg("就绪：菜单「文件 → 打开文件夹…」或「打开工作区文件…」，也可以点 🔌 连接 SSH");
+  if (!root) setMsg("就绪。可从「文件 → 打开文件夹…」打开项目，或点击 🔌 连接 SSH");
   void restoreDirty();
   // 启动后静默查一次：只在主窗口、只在打包版。
   // 多开窗口时每个窗口都查一遍没意义（还会弹好几个框）；开发时每次热重载都查一次，纯属给 GitHub 添堵
@@ -5604,13 +5604,13 @@ function fuzzyScore(path: string, q: string): number {
 }
 
 async function quickOpen() {
-  if (!root) { setMsg("先打开一个文件夹"); return; }
-  setMsg("正在收集文件…");
+  if (!root) { setMsg("请先打开文件夹"); return; }
+  setMsg("正在收集文件");
   let all: string[];
   try {
     all = await listFiles();
   } catch (e) {
-    setMsg(`列不出文件：${e}`);
+    setMsg(`无法列出文件：${e}`);
     return;
   }
   const m = $("#modal");
@@ -5629,7 +5629,7 @@ async function quickOpen() {
   const paint = () => {
     box.innerHTML = "";
     if (!rows.length) {
-      box.innerHTML = `<div class="pk-empty">没匹配到</div>`;
+      box.innerHTML = `<div class="pk-empty">没有匹配的文件</div>`;
       return;
     }
     rows.forEach((p, i) => {

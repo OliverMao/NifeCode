@@ -99,7 +99,7 @@ fn handle(mut stream: TcpStream, app: AppHandle) -> std::io::Result<()> {
         if method == "GET" {
             serde_json::Value::Null
         } else {
-            return respond(&mut stream, 400, "body 是空的");
+            return respond(&mut stream, 400, "请求体为空");
         }
     } else {
         match serde_json::from_slice(body) {
@@ -113,7 +113,7 @@ fn handle(mut stream: TcpStream, app: AppHandle) -> std::io::Result<()> {
                 return respond(
                     &mut stream,
                     400,
-                    "body 不是合法 JSON（中文请用 UTF-8 编码写临时文件）",
+                    "请求体不是合法 JSON（含中文时请以 UTF-8 写入临时文件）",
                 );
             }
         }
@@ -151,7 +151,7 @@ fn handle(mut stream: TcpStream, app: AppHandle) -> std::io::Result<()> {
             }
             return match rx.recv_timeout(std::time::Duration::from_secs(60)) {
                 Ok(v) => respond_json(&mut stream, 200, &v),
-                Err(_) => respond(&mut stream, 504, "60 秒内没等到前端保存结果"),
+                Err(_) => respond(&mut stream, 504, "等待前端保存结果超时（60 秒）"),
             };
         }
         ("POST", "/workspace") => {
@@ -289,16 +289,16 @@ fn serve_media(stream: &mut TcpStream, head: &str, target: &str) -> std::io::Res
         }
     }
     if path.is_empty() {
-        return respond(stream, 400, "缺 path");
+        return respond(stream, 400, "缺少 path 参数");
     }
 
     let size = match &host {
         None => std::fs::metadata(&path).map(|m| m.len()),
-        Some(h) => remote_size(h, port, &path).ok_or_else(|| std::io::Error::other("读不到远端文件大小")),
+        Some(h) => remote_size(h, port, &path).ok_or_else(|| std::io::Error::other("无法读取远端文件大小")),
     };
     let size = match size {
         Ok(s) => s,
-        Err(e) => return respond(stream, 404, &format!("打不开：{e}")),
+        Err(e) => return respond(stream, 404, &format!("打开失败：{e}")),
     };
 
     let range = head
@@ -356,7 +356,7 @@ fn serve_media(stream: &mut TcpStream, head: &str, target: &str) -> std::io::Res
                 .spawn()
             {
                 Ok(c) => c,
-                Err(e) => return respond(stream, 500, &format!("ssh 起不来：{e}")),
+                Err(e) => return respond(stream, 500, &format!("无法启动 ssh：{e}")),
             };
             let copied = match child.stdout.take() {
                 Some(mut out) => std::io::copy(&mut out, stream).is_ok(),

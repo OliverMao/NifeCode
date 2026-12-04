@@ -46,7 +46,7 @@ impl Session {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("起 ssh 失败：{e}"))?;
+        let mut child = cmd.spawn().map_err(|e| format!("无法启动 ssh：{e}"))?;
         let stdin = child.stdin.take().ok_or("拿不到 ssh stdin")?;
         let stdout = child.stdout.take().ok_or("拿不到 ssh stdout")?;
 
@@ -76,7 +76,7 @@ impl Session {
         std::thread::sleep(std::time::Duration::from_millis(80)); // 等 stderr 读完
         let detail = errbuf.lock().map(|g| g.trim().to_string()).unwrap_or_default();
         let base = match r {
-            Ok((code, _)) => format!("远端 bash 没起来（退出码 {code}）"),
+            Ok((code, _)) => format!("远端 bash 启动失败（退出码 {code}）"),
             Err(e) => e,
         };
         // stderr 里有 ssh 的真实原因（密码错 / 连不上），就用它当错误信息
@@ -110,7 +110,7 @@ impl Session {
             buf.clear();
             let n = self.out.read_line(&mut buf).map_err(|e| format!("读 ssh 通道失败：{e}"))?;
             if n == 0 {
-                return Err("ssh 通道断了".into());
+                return Err("ssh 通道已断开".into());
             }
             let line = buf.trim_end();
             if !started {

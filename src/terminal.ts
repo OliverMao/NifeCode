@@ -69,7 +69,7 @@ export class TerminalHost {
   ) {
     this.empty = document.createElement("div");
     this.empty.className = "term-empty";
-    this.empty.textContent = "这个标签还没有终端，点右上角 ＋ 新建";
+    this.empty.textContent = "此标签页暂无终端，点击右上角 ＋ 新建";
     this.body.appendChild(this.empty);
   }
 
@@ -177,7 +177,7 @@ export class TerminalHost {
 
   /** 问一下这个 shell id 的显示名（主进程那边有检测结果） */
   private async shellNameOf(id: string | null): Promise<string | null> {
-    if (!id) return this.shell()?.name ?? "本地";
+    if (!id) return this.shell()?.name ?? "本机";
     const list = await invoke<{ id: string; name: string }[]>("shells").catch(() => []);
     return list.find((x) => x.id === id)?.name ?? id;
   }
@@ -195,12 +195,12 @@ export class TerminalHost {
     head.className = "pane-head";
     const wantShell = shellId ?? this.shell()?.id ?? null;
     // 标签写这次真正用的那个 shell，不是当前偏好
-    const shellName = (await this.shellNameOf(wantShell)) ?? "本地";
+    const shellName = (await this.shellNameOf(wantShell)) ?? "本机";
     const tag = this.ssh() ? `SSH ${this.ssh()!.target}` : shellName;
     head.innerHTML = `<span>终端 ${no} · ${tag}</span><span class="spacer"></span>`;
     const split = document.createElement("span");
     split.className = "split";
-    split.title = "拆分：在当前页再开一个，类型照抄这个终端";
+    split.title = "拆分：在当前页再开一个终端，类型与当前终端相同";
     split.innerHTML = chromeIcon("split");
     const close = document.createElement("span");
     close.className = "x";

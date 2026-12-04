@@ -36,7 +36,7 @@ fn webview_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let base = app
         .path()
         .app_local_data_dir()
-        .map_err(|e| format!("拿不到应用数据目录：{e}"))?;
+        .map_err(|e| format!("无法获取应用数据目录：{e}"))?;
     Ok(base.join("EBWebView"))
 }
 

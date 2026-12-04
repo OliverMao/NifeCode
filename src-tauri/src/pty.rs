@@ -206,7 +206,7 @@ pub fn pty_open(
             cmd.env("NIFECODE_ROOT", dir);
         }
     }
-    pair.slave.spawn_command(cmd).map_err(|e| format!("启动终端失败：{e}"))?;
+    pair.slave.spawn_command(cmd).map_err(|e| format!("无法启动终端：{e}"))?;
     drop(pair.slave);
 
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;

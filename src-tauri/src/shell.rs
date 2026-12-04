@@ -23,7 +23,7 @@ fn keys() -> [(&'static str, &'static str, bool); 3] {
 fn reg(args: &[&str]) -> Result<(), String> {
     let mut c = Command::new("reg");
     crate::proc::hide_console(&mut c);
-    let out = c.args(args).output().map_err(|e| format!("调不到 reg.exe：{e}"))?;
+    let out = c.args(args).output().map_err(|e| format!("无法调用 reg.exe：{e}"))?;
     if out.status.success() {
         return Ok(());
     }
@@ -37,7 +37,7 @@ fn reg(args: &[&str]) -> Result<(), String> {
 pub fn shell_menu_set(on: bool) -> Result<(), String> {
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
-        .map_err(|e| format!("拿不到程序路径：{e}"))?;
+        .map_err(|e| format!("无法获取程序路径：{e}"))?;
     for (key, arg, multi) in keys() {
         if !on {
             let _ = reg(&["delete", key, "/f"]); // 不存在就当已经删了

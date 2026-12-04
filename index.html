@@ -73,7 +73,7 @@
             </div>
             <div id="se-scope" class="se-scope hidden">
               <span id="se-scope-text"></span>
-              <button id="se-scope-clear" title="在整个工作区里搜">✕</button>
+              <button id="se-scope-clear" title="在整个工作区中搜索">✕</button>
             </div>
             <div id="se-replace" class="se-row se-indent">
               <div class="se-field">
@@ -82,7 +82,7 @@
                   <button id="se-preserve" class="se-tog" title="保留大小写替换">AB</button>
                 </span>
               </div>
-              <button id="replace-all" title="把当前搜索内容全部替换掉">全部替换</button>
+              <button id="replace-all" title="替换全部匹配内容">全部替换</button>
             </div>
             <div id="se-files" class="se-files hidden">
               <div class="se-field">
@@ -98,7 +98,7 @@
 
         <div id="scm">
           <div class="scm-head">
-            <select id="scm-repo" title="选择要管理的 git 仓库（工作区根目录或它下面的某个子文件夹）"></select>
+            <select id="scm-repo" title="选择要管理的 Git 仓库（工作区根目录或其下的子目录）"></select>
             <span id="scm-branch">—</span>
             <span class="spacer"></span>
             <button id="scm-refresh" title="刷新">⟳</button>
@@ -106,9 +106,9 @@
           <div class="scm-commit">
             <textarea id="scm-msg" placeholder="提交信息（Ctrl+Enter 提交）"></textarea>
             <div class="scm-btns">
-              <button id="scm-do" title="提交暂存区里的更改">提交</button>
-              <button id="scm-push" class="ghost" title="提交后推送到 remote">提交并推送</button>
-              <button id="scm-pull" class="ghost" title="git pull --ff-only（只快进，不产生 merge 提交）">拉取</button>
+              <button id="scm-do" title="提交已暂存的更改">提交</button>
+              <button id="scm-push" class="ghost" title="提交后推送到远端">提交并推送</button>
+              <button id="scm-pull" class="ghost" title="git pull --ff-only（仅快进，不产生合并提交）">拉取</button>
             </div>
           </div>
           <div id="scm-list"></div>
@@ -119,7 +119,7 @@
         <div id="side-splitter"></div>
         <div id="tabbar">
           <div id="tabs"></div>
-          <button id="tab-md" title="Markdown 实时预览（Ctrl+Shift+V）">预览</button>
+          <button id="tab-md" title="Markdown 预览（Ctrl+Shift+V）">预览</button>
         </div>
         <div id="editor"></div>
       </div>
@@ -139,11 +139,11 @@
       <div id="status">
         <span id="st-msg"></span>
         <span class="spacer"></span>
-        <span id="st-enc" title="点击更换重新打开/保存用的编码"></span>
-        <span id="st-md" title="Markdown 实时预览（Ctrl+Shift+V）">预览</span>
-        <span id="st-ws" title="用这个文件里的 folders / settings 打开工作区">打开工作区</span>
+        <span id="st-enc" title="点击更换重新打开与保存时使用的编码"></span>
+        <span id="st-md" title="Markdown 预览（Ctrl+Shift+V）">预览</span>
+        <span id="st-ws" title="按此文件中的 folders / settings 打开工作区">打开工作区</span>
         <span id="st-eol" title="换行符"></span>
-        <span id="st-conn">本地</span>
+        <span id="st-conn">本机</span>
         <span id="st-pos"></span>
         <span id="st-term" title="打开/收起终端栏（Ctrl+`）">终端</span>
         <span id="st-fwd" title="点击停止全部端口转发"></span>
