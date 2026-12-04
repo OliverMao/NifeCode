@@ -19,7 +19,10 @@
   --accent: #6b8fe8;      /* 交互主色（来自 nife-webui） */
   --accent-fg: #8fb0f5;   /* 深底上的可读强调色（链接、命中） */
   --accent-soft: rgba(107, 142, 232, .16);
-  --accent-ink: #0d1220;  /* 主按钮上的字色 */
+  --accent-ink: #0d1220;  /* 浅色强调底上的字色（勾选标记等） */
+  --btn: #3d5aa8;         /* 实心主按钮：比交互蓝压暗一档，别像聊天框的亮蓝 CTA */
+  --btn-hover: #4a6bc0;
+  --r-btn: 4px;           /* 按钮不用大圆角，直角一点更像桌面软件 */
   --brand: #452760;       /* 品牌紫，只留给 logo */
   --status: #1c1c1c;
   --border: var(--line);
@@ -167,22 +170,22 @@ body {
 .set-row .num { width: 34px; text-align: right; color: var(--fg-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
 /* 次级按钮：设置里的"清理"不该跟"关闭"抢戏（#modal button 的 id 权重更高，这里要带上 #modal） */
 #modal .set-row button.mini {
-  background: var(--active); color: var(--fg); border: 1px solid var(--line-strong); border-radius: var(--r-md);
-  padding: 5px 12px; font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer;
+  background: #2f2f2f; color: var(--fg-mid); border: 0; border-radius: var(--r-btn);
+  padding: 5px 12px; font: inherit; font-size: 12.5px; cursor: pointer;
 }
-#modal .set-row button.mini:hover { background: #303030; border-color: #4a4a4a; filter: none; }
+#modal .set-row button.mini:hover { background: #3a3a3a; color: var(--fg); filter: none; }
 #modal .set-row button.mini:disabled { opacity: .6; cursor: default; }
 .set-foot { margin-top: 16px; color: var(--fg-faint); font-size: 11.5px; text-align: center; }
 
 /* 预览面板里的小按钮（用系统程序打开…）：全局默认样式，和弹框里的次级按钮同一个样子 */
 .mini {
-  font: inherit; font-size: 12.5px; padding: 6px 14px; border-radius: var(--r-md);
-  border: 1px solid var(--line-strong); background: var(--active); color: var(--fg); cursor: pointer;
-  transition: background 140ms ease;
+  font: inherit; font-size: 12.5px; padding: 5px 13px; border-radius: var(--r-btn);
+  border: 0; background: #2f2f2f; color: var(--fg-mid); cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
 }
-.mini:hover { background: #303030; }
-.mini.ghost { background: transparent; }
-.mini.ghost:hover { background: var(--hover); }
+.mini:hover { background: #3a3a3a; color: var(--fg); }
+.mini.ghost { background: transparent; color: var(--fg-dim); }
+.mini.ghost:hover { background: var(--hover); color: var(--fg); }
 
 #sidebar { grid-row: 3 / 4; grid-column: 2; background: var(--bg-side); display: flex; flex-direction: column; overflow: hidden; }
 #sidebar.hidden, #sidebar.collapsed { display: none; }
@@ -292,10 +295,10 @@ body {
 #se-replace.hidden { display: none; }
 #replace-all {
   flex: none; height: 28px; padding: 0 12px; font: inherit; font-size: 12.5px; cursor: pointer;
-  color: var(--fg); background: var(--active); border: 1px solid var(--line-strong); border-radius: var(--r-md); white-space: nowrap;
-  transition: background 140ms ease, border-color 140ms ease;
+  color: var(--fg-mid); background: #2f2f2f; border: 0; border-radius: var(--r-btn); white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
 }
-#replace-all:hover { background: #303030; border-color: #4a4a4a; }
+#replace-all:hover { background: #3a3a3a; color: var(--fg); }
 #search-list { flex: 1; overflow: auto; padding-bottom: 6px; }
 /* 汇总行：吸顶，淡淡的 */
 .sr-sum {
@@ -385,15 +388,15 @@ body {
 }
 .scm-commit textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .scm-commit button {
-  background: var(--accent); color: var(--accent-ink); border: 0; padding: 6px 12px; border-radius: var(--r-md);
-  cursor: pointer; font: inherit; font-weight: 600;
-  transition: filter 140ms ease;
+  background: var(--btn); color: #fff; border: 0; padding: 6px 12px; border-radius: var(--r-btn);
+  cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 500;
+  transition: background 140ms ease;
 }
 .scm-btns { display: flex; gap: 6px; }
 .scm-btns button { flex: 1; white-space: nowrap; }
-.scm-commit button.ghost { background: var(--active); color: var(--fg); font-weight: 500; }
-.scm-commit button.ghost:hover { background: #303030; filter: none; }
-.scm-commit button:hover { filter: brightness(1.08); }
+.scm-commit button.ghost { background: #2f2f2f; color: var(--fg-mid); }
+.scm-commit button.ghost:hover { background: #3a3a3a; color: var(--fg); }
+.scm-commit button:hover { background: var(--btn-hover); }
 .node {
   display: flex; align-items: center; gap: 5px; padding: 4px 8px; cursor: pointer;
   white-space: nowrap; font-size: 12.5px; border-radius: var(--r-sm);
@@ -490,10 +493,10 @@ body {
   background: var(--bg-head); border-top: 1px solid var(--line); flex: 0 0 auto;
 }
 .avi-view .ctl .pp {
-  width: 34px; height: 26px; background: var(--accent); color: var(--accent-ink); border: 0; border-radius: var(--r-sm);
+  width: 32px; height: 24px; background: var(--btn); color: #fff; border: 0; border-radius: var(--r-btn);
   cursor: pointer; font-size: 11px; line-height: 1; font-weight: 600;
 }
-.avi-view .ctl .pp:hover { filter: brightness(1.08); }
+.avi-view .ctl .pp:hover { background: var(--btn-hover); }
 .avi-view .ctl .seek { flex: 1; min-width: 0; accent-color: var(--accent); }
 .avi-view .ctl .time { color: var(--fg-dim); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
@@ -766,13 +769,13 @@ body {
 #modal .body input::placeholder { color: var(--fg-faint); }
 #modal .actions { display: flex; justify-content: flex-end; gap: 8px; padding: 0 18px 18px; }
 #modal button {
-  background: var(--accent); color: var(--accent-ink); border: 0; padding: 7px 14px; border-radius: var(--r-md);
-  cursor: pointer; font: inherit; font-weight: 600;
-  transition: filter 140ms ease, background 140ms ease;
+  background: var(--btn); color: #fff; border: 0; padding: 6px 15px; border-radius: var(--r-btn);
+  cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 500;
+  transition: background 140ms ease;
 }
-#modal button.secondary { background: var(--active); color: var(--fg); font-weight: 500; }
-#modal button.secondary:hover { background: #303030; }
-#modal button:hover { filter: brightness(1.08); }
+#modal button:hover { background: var(--btn-hover); }
+#modal button.secondary { background: #2f2f2f; color: var(--fg-mid); }
+#modal button.secondary:hover { background: #3a3a3a; color: var(--fg); }
 
 /* ---------- 右键菜单 ---------- */
 #ctxmenu {
@@ -841,4 +844,5 @@ body {
   background: var(--bg-raised); border: 1px solid var(--line-strong);
   border-bottom-width: 2px; border-radius: var(--r-sm);
 }
-#welcome .w-open { margin-top: 22px; }
+#welcome .w-open { margin-top: 22px; background: var(--btn); color: #fff; padding: 6px 16px; }
+#welcome .w-open:hover { background: var(--btn-hover); color: #fff; }

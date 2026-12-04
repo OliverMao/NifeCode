@@ -40,7 +40,15 @@ const clipEnv = process.env.CLIP;
 const clip = clipEnv
   ? (() => { const [x, y, w, h, sc] = clipEnv.split(",").map(Number); return { x, y, width: w, height: h, scale: sc || 1 }; })()
   : undefined;
+// 窗口被遮住/最小化时 Chromium 不会重绘，截到的是上一帧。
+// 先提到前面，再把尺寸“重设”成当前值：强制渲染器重新布局并出帧
+await send("Page.bringToFront", {});
+const size = await send("Runtime.evaluate", { expression: "JSON.stringify([innerWidth, innerHeight])", returnByValue: true });
+let w = 0, hh = 0;
+try { [w, hh] = JSON.parse(size.result.result.value); } catch { /* 取不到就按原样截 */ }
+if (w && hh) await send("Emulation.setDeviceMetricsOverride", { width: w, height: hh, deviceScaleFactor: 1, mobile: false });
 const r = await send("Page.captureScreenshot", clip ? { format: "png", clip } : { format: "png" });
+if (w && hh) await send("Emulation.clearDeviceMetricsOverride", {});
 if (!r.result?.data) {
   console.error("截图失败:", JSON.stringify(r));
   process.exit(1);

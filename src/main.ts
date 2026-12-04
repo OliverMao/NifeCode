@@ -5562,10 +5562,10 @@ async function openDiff(path: string, oldText: string, newText: string, opts: { 
   bar.innerHTML = `<span style="flex:1">${opts.title ?? "Agent 修改提案"}：${baseName(path)}</span>`;
   const ok = document.createElement("button");
   ok.textContent = "应用";
-  ok.style.cssText = "background:var(--accent);color:var(--accent-ink);border:0;padding:6px 14px;border-radius:8px;cursor:pointer;font-weight:600;";
+  ok.style.cssText = "background:var(--btn);color:#fff;border:0;padding:6px 15px;border-radius:4px;cursor:pointer;font-weight:500;";
   const no = document.createElement("button");
   no.textContent = "取消";
-  no.style.cssText = "background:var(--active);color:var(--fg);border:0;padding:6px 14px;border-radius:8px;cursor:pointer;";
+  no.style.cssText = "background:#2f2f2f;color:var(--fg-mid);border:0;padding:6px 15px;border-radius:4px;cursor:pointer;";
   if (opts.apply === false) ok.style.display = "none";
   bar.append(ok, no);
   const wrap = document.createElement("div");
