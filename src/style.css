@@ -355,52 +355,101 @@ body {
 
 #main { grid-row: 3 / 4; grid-column: 3; display: flex; flex-direction: column; overflow: hidden; position: relative; }
 
-/* 图片预览：盖在编辑器上的一层 */
-#doc-view { position: absolute; inset: 35px 0 0 0; background: #1e1e1e; display: flex; flex-direction: column; z-index: 4; }
-#doc-view .hd {
+/* 预览标签页（图片 / Word / PDF / 视频 / 大文件）：和 diff 一样铺在编辑器那块地方 */
+#preview-host { position: absolute; inset: 35px 0 0 0; z-index: 4; display: flex; flex-direction: column; background: #1e1e1e; }
+#preview-host.hidden { display: none; }
+#preview-host > .pv { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #1e1e1e; }
+#preview-host > .pv.hidden { display: none; }
+#preview-host .hd .tag { color: var(--fg-dim); }
+#preview-host .text-view .hd .tag { color: #e2c08d; }
+.doc-view { overflow: hidden; }
+.doc-view .hd {
   display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: #252526;
   border-bottom: 1px solid var(--border); font-size: calc(var(--ui) - 1px); color: #ccc;
 }
-#doc-view .hd .spacer { flex: 1; }
-#doc-view .hd .sz { color: var(--fg-dim); }
-#doc-view .hd .x { cursor: pointer; opacity: .75; padding: 0 4px; }
-#doc-view .hd .x:hover { opacity: 1; }
-#doc-view .bd {
+.doc-view .hd .spacer { flex: 1; }
+.doc-view .hd .sz { color: var(--fg-dim); }
+.doc-view .hd .x { cursor: pointer; opacity: .75; padding: 0 4px; }
+.doc-view .hd .x:hover { opacity: 1; }
+.doc-view .bd {
   flex: 1; min-height: 0; overflow: auto; padding: 16px 12px 40px;
   display: flex; flex-direction: column; align-items: center; gap: 14px;
   background: #1a1a1a;
 }
 /* docx-preview 生成的页面：白纸黑字（Word 里就该是这样） */
-#doc-view.word .docx-wrapper { background: transparent; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; }
-#doc-view.word section.docx {
+.doc-view.word .docx-wrapper { background: transparent; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.doc-view.word section.docx {
   background: #fff; color: #000; box-shadow: 0 2px 12px rgba(0,0,0,.45);
   margin: 0 auto; border-radius: 2px;
 }
 /* pptx-preview 生成的幻灯片列表 */
-#doc-view.ppt .pptx-wrapper, #doc-view.ppt > .bd > div { width: 100%; }
-#doc-view.ppt .slide-wrapper, #doc-view.ppt .pptx-preview-wrapper { margin: 0 auto 14px; }
-#doc-view .err { color: #e07a7a; white-space: pre-wrap; font-size: var(--ui); }
+.doc-view.ppt .pptx-wrapper, .doc-view.ppt > .bd > div { width: 100%; }
+.doc-view.ppt .slide-wrapper, .doc-view.ppt .pptx-preview-wrapper { margin: 0 auto 14px; }
+.doc-view .err { color: #e07a7a; white-space: pre-wrap; font-size: var(--ui); }
 /* PDF：交给 WebView2 自带的阅读器，整块铺满（不要外层的白边和滚动画布） */
-#doc-view.pdf .bd { padding: 0; gap: 0; overflow: hidden; }
-#doc-view.pdf iframe { flex: 1; width: 100%; height: 100%; border: 0; }
-#img-view { position: absolute; inset: 35px 0 0 0; background: #1e1e1e; display: flex; flex-direction: column; z-index: 4; }
-#img-view .hd {
+.doc-view.pdf .bd { padding: 0; gap: 0; overflow: hidden; }
+.doc-view.pdf iframe { flex: 1; width: 100%; height: 100%; border: 0; }
+.img-view .hd {
   display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: #252526;
   border-bottom: 1px solid var(--border); font-size: calc(var(--ui) - 1px); color: #ccc;
 }
-#img-view .hd .spacer { flex: 1; }
-#img-view .hd .sz { color: var(--fg-dim); }
-#img-view .hd .x { cursor: pointer; opacity: .75; padding: 0 4px; }
-#img-view .hd .x:hover { opacity: 1; }
-#img-view .bd { flex: 1; min-height: 0; overflow: auto; }
+.img-view .hd .spacer { flex: 1; }
+.img-view .hd .sz { color: var(--fg-dim); }
+.img-view .hd .x { cursor: pointer; opacity: .75; padding: 0 4px; }
+.img-view .hd .x:hover { opacity: 1; }
+.img-view .bd { flex: 1; min-height: 0; overflow: auto; }
 /* 内层 wrap 撑到图片实际大小，小图靠 margin:auto 居中；大图时不像 flex 居中那样把左上角藏到滚动区外（缩放锚点要用真实坐标） */
-#img-view .bd .wrap {
+.img-view .bd .wrap {
   display: flex; width: max-content; min-width: 100%; height: max-content; min-height: 100%;
   padding: 12px; box-sizing: border-box;
 }
-#img-view img { margin: auto; image-rendering: auto;
+.img-view img { margin: auto; image-rendering: auto;
   background-image: linear-gradient(45deg, #2a2a2a 25%, transparent 25%), linear-gradient(-45deg, #2a2a2a 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #2a2a2a 75%), linear-gradient(-45deg, transparent 75%, #2a2a2a 75%);
   background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0; }
+
+/* 视频预览：和 bridge 的 /media 出口对接（Range 流式） */
+.video-view .hd, .text-view .hd {
+  display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: #252526;
+  border-bottom: 1px solid var(--border); font-size: calc(var(--ui) - 1px); color: #ccc;
+}
+.video-view .hd .spacer, .text-view .hd .spacer { flex: 1; }
+.video-view .hd .sz, .text-view .hd .sz { color: var(--fg-dim); }
+.video-view .hd .x, .text-view .hd .x { cursor: pointer; opacity: .75; padding: 0 4px; }
+.video-view .hd .x:hover, .text-view .hd .x:hover { opacity: 1; }
+.video-view .bd { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 12px; background: #111; }
+.video-view video { max-width: 100%; max-height: 100%; min-height: 0; background: #000; outline: none; }
+.video-view .err { color: #e07a7a; white-space: pre-wrap; font-size: var(--ui); text-align: center; }
+.video-view .mini, .doc-view .mini { font-size: var(--ui); padding: 3px 12px; }
+
+/* 大文件只读预览：自绘虚拟滚动，DOM 里永远只有一屏 */
+.text-view { outline: none; }
+.text-view .hd .tag { color: #e2c08d; }
+.text-view .find { display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: #252526; border-bottom: 1px solid var(--border); }
+.text-view .find.hidden { display: none; }
+.text-view .find input {
+  flex: 0 0 280px; background: #1b1b1b; border: 1px solid var(--border); color: #ddd;
+  font-size: calc(var(--ui) - 1px); padding: 3px 6px; outline: none;
+}
+.text-view .find input:focus { border-color: var(--accent); }
+.text-view .find .info { color: var(--fg-dim); font-size: calc(var(--ui) - 2px); }
+.text-view .bd { flex: 1; min-height: 0; display: flex; overflow: hidden; background: #1a1a1a; }
+.text-view .gut {
+  flex: none; min-width: 64px; overflow: hidden; position: relative;
+  background: #1b1b1b; border-right: 1px solid #2a2a33;
+  color: #6a6a75; font-family: Consolas, "Courier New", monospace; font-size: 12.5px;
+  user-select: none;
+}
+.text-view .grows { position: absolute; top: 8px; right: 8px; text-align: right; will-change: transform; }
+.text-view .grows .gl { height: 18px; line-height: 18px; white-space: pre; }
+.text-view .sc { flex: 1; min-width: 0; overflow: auto; position: relative; }
+.text-view .sizer { height: 1px; width: 1px; }
+.text-view .rows { position: absolute; top: 8px; left: 10px; will-change: transform; }
+.text-view .rows .row {
+  height: 18px; line-height: 18px; white-space: pre; color: #d4d4d4;
+  font-family: Consolas, "Courier New", monospace; font-size: 12.5px;
+}
+.text-view .rows .row.hit { background: #3a2450; }
+.text-view .grows .gl.hit { color: #fff; background: #3a2450; }
 #tabs { display: flex; background: var(--bg-tab); overflow-x: auto; flex: 0 0 auto; height: 35px; position: relative; }
 
 /* 文件标签右边常驻一小块：只有当前文件是 Markdown 时才出现，点一下开关右侧渲染预览 */
@@ -420,6 +469,9 @@ body {
   font-size: var(--ui);
 }
 .tab.active { background: var(--bg-tab-active); color: #fff; border-top: 1px solid var(--accent); }
+/* 预览标签（图片/PDF/视频…）：前面带一个文件类型图标，跟文本标签区分开 */
+.tab.preview .pico { display: inline-flex; width: 13px; height: 13px; align-items: center; justify-content: center; }
+.tab.preview .pico svg { width: 13px; height: 13px; }
 .tab .x { opacity: .6; font-size: 12px; }
 .tab .x:hover { opacity: 1; background: rgba(255,255,255,.12); border-radius: 3px; }
 .tab.dirty .x::before { content: "●"; }

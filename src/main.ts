@@ -4,16 +4,17 @@ import "./style.css";
 import { chromeIcon, iconFor, iconSvg, uiIcon } from "./icons";
 import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { open as pickDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow, LogicalPosition } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
-import { EditorHost } from "./editor";
+import { EditorHost, languageOf, stripAnsi } from "./editor";
 import { renderMarkdown } from "monaco-editor/esm/vs/base/browser/markdownRenderer.js";
 import { TerminalHost } from "./terminal";
 
 interface Entry { name: string; path: string; is_dir: boolean }
-interface ReadFile { content: string; mtime: number; encoding: string; huge?: boolean; binary?: boolean }
+interface ReadFile { content: string; mtime: number; size?: number; encoding: string; huge?: boolean; binary?: boolean }
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -406,6 +407,7 @@ async function closeContext(id: string, keepSession = false) {
       renderGit(null);
     }
     editor.dropCtx(id);
+    dropCtxPreviews(id); // 预览可能不是当前标签页的（关的是别的项目），单独收一次
     renderCtxBar();
     setConnLabel();
     saveCtxs();
@@ -448,6 +450,7 @@ async function closeContext(id: string, keepSession = false) {
   editor.dropCtx(id);
   diffTabs.delete(id);
   diffActive.delete(id);
+  dropCtxPreviews(id);
   setMsg("已断开 SSH，回到本机");
 }
 
@@ -459,7 +462,8 @@ window.addEventListener("unhandledrejection", (e) => { lastError = String(e.reas
 // ---------- 状态栏 ----------
 /** 状态栏右下角的"编码 / 换行符"，跟着当前文档走 */
 function renderStatusInfo() {
-  const d = editor.current();
+  // 预览标签（PDF/图片/视频…）没有编码/换行符这些概念，就别显示上一个文件的了
+  const d = activePreviews.get(activeId) ? undefined : editor.current();
   const enc = $<HTMLSpanElement>("#st-enc");
   const eol = $<HTMLSpanElement>("#st-eol");
   enc.textContent = d ? d.encoding.toUpperCase() : "";
@@ -1151,11 +1155,12 @@ function baseName(p: string) {
   return p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 }
 
-/** 关标签（✕ 和 Ctrl+W 共用），有未保存改动会先问 */
+/** 关标签（✕ / Ctrl+W 共用）：文本和预览都走这里，有未保存改动先问 */
 async function closeTab(p: string) {
   const d = editor.docsFor(p);
-  if (!d) return;
-  if (editor.isDirty(d)) {
+  const pv = ctxPreviews().get(p);
+  if (!d && !pv) return;
+  if (d && editor.isDirty(d)) {
     const r = await ask("未保存的更改", `“${baseName(p)}” 有未保存的更改，要保存吗？`, [
       { label: "保存", value: "save", primary: true },
       { label: "不保存", value: "discard" },
@@ -1164,14 +1169,20 @@ async function closeTab(p: string) {
     if (r === "cancel") return;
     if (r === "save") await savePath(p);
   }
-  const wasActive = editor.current()?.path === p;
-  const i = editor.paths().indexOf(p);
-  editor.close(p);
+  const wasActive = activeTabPath() === p;
+  const order = allTabPaths();
+  const i = order.indexOf(p);
+  if (pv) removePreview(p);
+  else editor.close(p);
   // 关的是当前标签就顺手切到邻居（VS Code 也是这样），不然编辑器会空着
   if (wasActive) {
-    const left = editor.paths();
-    const next = left[Math.min(i, left.length - 1)];
-    if (next) editor.show(next);
+    const left = allTabPaths();
+    const next = left[Math.min(i, left.length - 1)] ?? left[left.length - 1];
+    if (next) activateTab(next);
+    else {
+      activePreviews.set(activeId, null);
+      showEditorArea();
+    }
   }
   renderTabs();
 }
@@ -1179,9 +1190,9 @@ async function closeTab(p: string) {
 /** 一次关多个；中途有未保存的会让你选，选了取消就停下 */
 async function closeMany(paths: string[]) {
   for (const p of paths) {
-    if (!editor.docsFor(p)) continue;
+    if (!editor.docsFor(p) && !ctxPreviews().has(p)) continue;
     await closeTab(p);
-    if (editor.docsFor(p)) return; // 还开着 = 用户点了取消
+    if (editor.docsFor(p) || ctxPreviews().has(p)) return; // 还开着 = 用户点了取消
   }
 }
 
@@ -1197,18 +1208,23 @@ function closeGone(paths: string[]) {
     const dd = key(d);
     return key(p) === dd || key(p).startsWith(`${dd.replace(/[\/]+$/, "")}/`);
   });
-  const cur = editor.current()?.path;
-  const order = editor.paths();
+  const cur = activeTabPath();
+  const order = allTabPaths();
   for (const p of editor.allPaths()) if (under(p)) editor.close(p);
+  for (const p of [...ctxPreviews().keys()]) if (under(p)) removePreview(p);
   if (!cur || !under(cur)) {
     renderTabs(); // 关的不是当前标签，重画一遍就完事
     return;
   }
   // 关的是正在看的那个：落到它右边还开着的标签，没有了就取最后一个（VS Code 也是这样）
-  const left = editor.paths();
+  const left = allTabPaths();
   const i = order.indexOf(cur);
   const next = left.find((p) => order.indexOf(p) > i) ?? left[left.length - 1];
-  if (next) editor.show(next);
+  if (next) activateTab(next);
+  else {
+    activePreviews.set(activeId, null);
+    showEditorArea();
+  }
   renderTabs();
 }
 
@@ -1251,13 +1267,15 @@ function mainMenu(): MenuItem[] {
 
 /** 标签右键菜单 */
 function tabMenu(p: string): MenuItem[] {
-  const paths = editor.paths();
+  const paths = allTabPaths(); // 文本 + 预览，顺序和标签栏一致
   const i = paths.indexOf(p);
   const others = paths.filter((x) => x !== p);
   const right = paths.slice(i + 1);
+  // 预览没有"未保存"这回事，都算已保存
   const clean = paths.filter((x) => {
+    if (ctxPreviews().has(x)) return true;
     const d = editor.docsFor(x);
-    return d && !editor.isDirty(d);
+    return !!d && !editor.isDirty(d);
   });
   const items: MenuItem[] = [{ label: "关闭", run: () => void closeTab(p) }];
   if (others.length) items.push({ label: "关闭其他", run: () => void closeMany(others) });
@@ -1306,7 +1324,8 @@ function diffHost(): HTMLElement {
 function showEditorArea() {
   diffShownId = "";
   diffHost().classList.add("hidden");
-  $("#editor").classList.remove("hidden");
+  previewHost().classList.add("hidden");
+  $<HTMLElement>("#editor").classList.remove("hidden");
 }
 
 /** 把某个 diff 铺到编辑器位置（同一时间只留一个 Monaco diff 实例，模型换内容） */
@@ -1314,8 +1333,11 @@ async function mountDiff(t: DiffTab) {
   if (diffShownId === t.id) return;
   diffShownId = t.id;
   const h = diffHost();
-  $("#editor").classList.add("hidden");
-  closeMdPreview(); // diff 铺上来时预览没意义
+  $<HTMLElement>("#editor").classList.add("hidden");
+  // diff 铺上来时预览没意义：先藏起来（标签还在，切回去就回来了）
+  activePreviews.set(activeId, null);
+  previewHost().classList.add("hidden");
+  closeMdPreview();
   h.classList.remove("hidden");
   const { monaco } = await import("./editor");
   if (!diffEd) {
@@ -1374,19 +1396,32 @@ function closeDiffTab(id: string) {
   renderTabs();
 }
 
+/** 关掉一个工作区/SSH 标签：它开的预览跟着释放（PDF 的 blob URL、视频流、虚拟滚动…） */
+function dropCtxPreviews(id: string) {
+  const m = previewMaps.get(id);
+  if (m) {
+    for (const pv of m.values()) {
+      pv.el.remove();
+      pv.dispose();
+    }
+    previewMaps.delete(id);
+  }
+  activePreviews.delete(id);
+}
+
 function renderTabs(activePath?: string) {
   const box = $("#tabs");
   box.innerHTML = "";
   tabEls.clear(); // 标签行重建了，markTabDirty 的缓存跟着换
-  // 预览（图片 / Word / PDF）是盖在编辑区上的一层，换文件、换项目都得收掉：
-  // 新项目一个文件都没开时 editor.current() 是空的，只靠下面那个判断会把上一个项目的图片留在屏上
-  closeImage();
-  closeDoc();
   // 点了文件标签（或者打开/保存后重画）就把 diff 收起来，别两份"当前"打架
   if (activePath) diffActive.set(activeId, null);
   const dtabs = diffTabs.get(activeId) ?? [];
   const dtId = diffActive.get(activeId) ?? null;
-  const cur = dtId ? undefined : activePath ?? editor.current()?.path;
+  // 明确要高亮某个文本标签 = 用户/代码要的是那个文件，预览自动让位（不然它会盖在编辑器上面）
+  if (activePath && !ctxPreviews().has(activePath)) activePreviews.set(activeId, null);
+  // 当前标签：diff > 预览 > 自带 activePath > 编辑器里那个文件
+  const pvShown = dtId ? null : activePreviews.get(activeId) ?? null;
+  const cur = dtId ? undefined : activePath ?? pvShown ?? editor.current()?.path;
   void revealInTree(cur); // 文件页换文件 → 左侧文件树展开到它
   for (const p of editor.paths()) {
     const el = document.createElement("div");
@@ -1407,13 +1442,47 @@ function renderTabs(activePath?: string) {
       await closeTab(p);
     };
     el.append(name, x);
-    el.onclick = () => { editor.show(p); renderTabs(p); };
+    el.onclick = () => { editor.show(p); activePreviews.set(activeId, null); showEditorArea(); renderTabs(p); };
     tabEls.set(p, el);
     el.oncontextmenu = (ev) => {
       ev.preventDefault();
       showMenu(ev.clientX, ev.clientY, tabMenu(p));
     };
     // 鼠标中键点标签 = 关闭（VS Code 的习惯）
+    el.onauxclick = (ev) => {
+      if (ev.button === 1) {
+        ev.preventDefault();
+        void closeTab(p);
+      }
+    };
+    box.appendChild(el);
+  }
+  // 预览标签（图片 / Word / PDF / 视频 / 大文件）：排在文本标签后面，图标用文件类型图标
+  for (const p of ctxPreviews().keys()) {
+    const el = document.createElement("div");
+    el.className = "tab preview" + (p === cur ? " active" : "");
+    el.dataset.path = p;
+    const ico = document.createElement("span");
+    ico.className = "pico";
+    paintIcon(ico, baseName(p), false, p);
+    const name = document.createElement("span");
+    name.textContent = baseName(p);
+    name.style.overflow = "hidden";
+    name.style.textOverflow = "ellipsis";
+    bindTip(el, name, () => wsRelPath(p), true);
+    const x = document.createElement("span");
+    x.className = "x";
+    x.textContent = "✕";
+    x.onclick = async (e) => {
+      e.stopPropagation();
+      await closeTab(p);
+    };
+    el.append(ico, name, x);
+    el.onclick = () => activateTab(p);
+    el.oncontextmenu = (ev) => {
+      ev.preventDefault();
+      showMenu(ev.clientX, ev.clientY, tabMenu(p));
+    };
     el.onauxclick = (ev) => {
       if (ev.button === 1) {
         ev.preventDefault();
@@ -1460,12 +1529,14 @@ function renderTabs(activePath?: string) {
     };
     box.appendChild(el);
   }
-  // 编辑器位置上铺 diff 还是正文，由"当前标签是哪个"决定
+  // 编辑器位置上铺 diff / 预览 / 正文，由"当前标签是哪个"决定
   if (dtId) {
     const t = dtabs.find((x) => x.id === dtId);
     if (t) void mountDiff(t);
     else showEditorArea();
-  } else showEditorArea();
+  } else if (!(pvShown && mountPreview(pvShown))) {
+    showEditorArea();
+  }
 
   // 当前标签滚动到可见范围（标签多到装不下时，Ctrl+Tab 切过去也能看见）
   const box2 = $("#tabs");
@@ -1485,9 +1556,133 @@ function renderTabs(activePath?: string) {
 const IMAGE_EXT = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg"];
 // docx/pptx/pdf 走预览；doc/ppt 是老二进制格式，只能甩给系统程序
 const DOC_EXT = ["docx", "pptx", "doc", "ppt", "pdf"];
+const VIDEO_EXT = ["mp4", "m4v", "webm", "ogv", "ogg", "mov", "mkv", "avi"];
+
+// ---------- 预览标签页（图片 / Word / PDF / 视频 / 大文件） ----------
+// 预览和文本标签一样占一个标签位：切到别的文件再切回来，PDF 不用重新解析、视频不用重新起流，
+// 关标签才真正释放。以前是盖在编辑器上的一层浮层，后面还留着上一个文件的标签、
+// 甚至还能拖到它后面的编辑器，看着像"没切过去"。
+type PreviewKind = "image" | "doc" | "video" | "text";
+interface Preview {
+  path: string;
+  kind: PreviewKind;
+  el: HTMLElement; // 预览主体（铺满编辑区的那一块）
+  dispose: () => void; // 关标签时释放：blob URL / docx viewer / 视频断流…
+  img?: ImgView; // 图片的缩放状态（窗口大小变了要重算「铺满」）
+}
+// 预览也按上下文分开：本机标签和 SSH 标签各看各的，切回来还是原来那个
+const previewMaps = new Map<string, Map<string, Preview>>();
+const activePreviews = new Map<string, string | null>();
+
+function ctxPreviews(): Map<string, Preview> {
+  let m = previewMaps.get(activeId);
+  if (!m) {
+    m = new Map();
+    previewMaps.set(activeId, m);
+  }
+  return m;
+}
+
+/** 所有上下文里开着的预览（窗口 resize、全局扫描用） */
+function allPreviews(): Preview[] {
+  return [...previewMaps.values()].flatMap((m) => [...m.values()]);
+}
+
+/** 预览容器：和 diff 一样，是「编辑器位置的另一种内容」 */
+function previewHost(): HTMLElement {
+  let h = document.getElementById("preview-host");
+  if (!h) {
+    h = document.createElement("div");
+    h.id = "preview-host";
+    h.className = "hidden";
+    $<HTMLDivElement>("#main").appendChild(h);
+  }
+  return h;
+}
+
+/** 只把编辑区摆成「显示这个预览」，不重画标签栏（renderTabs 内部用，避免递归） */
+function mountPreview(path: string): boolean {
+  const pv = ctxPreviews().get(path);
+  if (!pv) return false;
+  const host = previewHost();
+  if (!host.contains(pv.el)) host.appendChild(pv.el);
+  // 隐藏的是「所有上下文」的预览：别的标签页的 PDF/视频不能在这边跟着显出来
+  for (const other of allPreviews()) {
+    const show = other === pv;
+    other.el.classList.toggle("hidden", !show);
+    // 切走的视频暂停（声音别在后台接着放），切回来用户自己按播放
+    if (!show) other.el.querySelector("video")?.pause();
+  }
+  $<HTMLElement>("#editor").classList.add("hidden");
+  host.classList.remove("hidden");
+  activePreviews.set(activeId, path);
+  return true;
+}
+
+/** 切到某个预览：收掉 diff 和 Markdown 预览，重画标签栏 */
+function showPreview(path: string) {
+  if (!mountPreview(path)) return;
+  diffActive.set(activeId, null);
+  diffShownId = "";
+  diffHost().classList.add("hidden");
+  closeMdPreview();
+  renderTabs(path);
+}
+
+/** 开一个预览标签（同一个文件已经有预览就切过去，不重复解析） */
+function openPreview(pv: Preview) {
+  const m = ctxPreviews();
+  const old = m.get(pv.path);
+  if (old) {
+    pv.dispose(); // 新做出来的这份不要了
+    showPreview(pv.path);
+    return;
+  }
+  m.set(pv.path, pv);
+  diffActive.set(activeId, null);
+  showPreview(pv.path);
+}
+
+/** 移除一个预览（关标签/文件被删）：先摘掉 DOM，再释放资源 */
+function removePreview(path: string) {
+  const m = ctxPreviews();
+  const pv = m.get(path);
+  if (!pv) return;
+  m.delete(path);
+  if (!m.size) previewMaps.delete(activeId);
+  if (activePreviews.get(activeId) === path) activePreviews.set(activeId, null);
+  pv.el.remove();
+  pv.dispose();
+}
+
+/** 当前标签的路径：预览优先，其次是编辑器里那个文档 */
+function activeTabPath(): string | undefined {
+  return activePreviews.get(activeId) ?? editor.current()?.path;
+}
+
+/** 标签栏里所有标签（文本 + 预览），顺序和画出来的一致 */
+function allTabPaths(): string[] {
+  return [...editor.paths(), ...ctxPreviews().keys()];
+}
+
+/** 切到某个标签：预览就摆预览，文本就交回 Monaco */
+function activateTab(p: string) {
+  if (ctxPreviews().has(p)) {
+    showPreview(p);
+    return;
+  }
+  activePreviews.set(activeId, null);
+  showEditorArea();
+  editor.show(p);
+}
 
 async function openFile(path: string, line?: number, focus = true) {
   path = openAs(path); // 同一个文件换个写法又开一次 → 回到已经开着的那份，不再堆一个新标签
+  // 预览已经开着这个文件：切过去就行（PDF/视频重新解析一遍很贵）
+  if (ctxPreviews().has(path)) {
+    showPreview(path);
+    return;
+  }
   editor.adopt(path, curCtx().host, curCtx().port); // 开在另一个工作区/SSH 标签里的同一个文件：挪过来，否则这边没标签可关
   if (editor.has(path)) {
     editor.show(path, focus);
@@ -1498,15 +1693,21 @@ async function openFile(path: string, line?: number, focus = true) {
   }
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   if (IMAGE_EXT.includes(ext)) {
-    await openImage(path, ext);
+    await openImageTab(path, ext); // 图片/文档/视频都是「预览标签」，行为跟文本标签一样
     return;
   }
   if (DOC_EXT.includes(ext)) {
-    await openDoc(path, ext);
+    await openDocTab(path, ext);
+    return;
+  }
+  if (VIDEO_EXT.includes(ext)) {
+    await openVideoTab(path);
     return;
   }
   try {
     const c = curCtx();
+    // 大文件读盘 + 过 IPC 要一阵子（75MB 约 3 秒），先说一声，别让人以为没反应
+    setMsg(`正在打开 ${baseName(path)}…`);
     const res = await invoke<ReadFile>("read_file", { host: c.host, port: c.port, path });
     if (res.binary) {
       // 跟 VS Code 一样先问一句：直接摊开是一屏乱码，保存还会把原文件写坏
@@ -1524,10 +1725,15 @@ async function openFile(path: string, line?: number, focus = true) {
         return;
       }
     }
+    // 大文件不进 Monaco：一次性摊 20MB 文本（几十万行）会把界面卡死，
+    // 直接上虚拟滚动预览（只读，Ctrl+F 照样能搜）
+    if (res.huge) {
+      await openTextTab(path, res.content, res.size ?? 0, line);
+      return;
+    }
     const d = editor.open(path, res.content, res.mtime, c.host, c.port, res.encoding, !!res.huge || !!res.binary, focus);
     if (res.binary) setMsg(`${baseName(path)} 是二进制文件，已只读打开`);
     else if (d.ansi) setMsg(`${baseName(path)} 里的 ANSI 颜色码已去掉（保存会连着它们一起写掉）`);
-    else if (res.huge) setMsg(`${baseName(path)} 超过 8MB，已只读打开`);
     // 被动打开时可能没切过去（见 editor.show），那就别抢着滚动/高亮标签
     const shown = editor.current()?.path === path;
     if (line && shown) editor.revealLine(line);
@@ -1542,18 +1748,25 @@ async function openFile(path: string, line?: number, focus = true) {
 
 /**
  * 图片预览的缩放状态：scale = 显示宽度 / 原始宽度，fit = 刚好铺满预览区时的 scale。
- * Ctrl+滚轮锚在鼠标下的那一点，Ctrl +/- 锚在图像中心。
+ * Ctrl+滚轮锚在鼠标下的那一点。每个图片标签一份，切走再切回来不会丢。
  */
-let imgView: { img: HTMLImageElement; bd: HTMLElement; sz: HTMLElement; nw: number; nh: number; fit: number; scale: number; kb: number } | null = null;
+interface ImgView {
+  img: HTMLImageElement;
+  bd: HTMLElement;
+  sz: HTMLElement;
+  nw: number;
+  nh: number;
+  fit: number;
+  scale: number;
+  kb: number;
+}
 
-function imgLabel(v: NonNullable<typeof imgView>) {
+function imgLabel(v: ImgView) {
   v.sz.textContent = `${v.nw} × ${v.nh} · ${v.kb} KB · ${Math.round(v.scale * 100)}%`;
 }
 
 /** 缩放到 scale，并让屏幕点 (ax, ay) 下面的那一像素留在原地（点在图像外就锚图像中心） */
-function imgZoom(scale: number, ax: number, ay: number) {
-  const v = imgView;
-  if (!v) return;
+function imgZoom(v: ImgView, scale: number, ax: number, ay: number) {
   const s = Math.min(Math.max(scale, v.fit), Math.max(v.fit * 16, 1));
   const r0 = v.img.getBoundingClientRect();
   if (ax < r0.left || ax > r0.right || ay < r0.top || ay > r0.bottom) {
@@ -1571,10 +1784,8 @@ function imgZoom(scale: number, ax: number, ay: number) {
   imgLabel(v);
 }
 
-/** 回到「刚好铺满预览区」（跟原来的 max-width/max-height 一个效果），也是缩放下限 */
-function imgFit() {
-  const v = imgView;
-  if (!v) return;
+/** 回到「刚好铺满预览区」，也是缩放下限 */
+function imgFit(v: ImgView) {
   const s = Math.min(1, (v.bd.clientWidth - 24) / v.nw, (v.bd.clientHeight - 24) / v.nh);
   v.fit = Math.max(s, 0.01);
   v.scale = v.fit;
@@ -1584,61 +1795,379 @@ function imgFit() {
   imgLabel(v);
 }
 
-/** 图片预览：不改编辑器标签，盖一层浮层（带尺寸、缩放比例和关闭） */
-async function openImage(path: string, ext: string) {
+/** 图片预览标签：自带尺寸/缩放比和 Ctrl+滚轮缩放 */
+async function openImageTab(path: string, ext: string) {
   setMsg(`正在载入图片 ${baseName(path)}…`);
+  let b64: string;
   try {
     const c = curCtx();
-    const b64 = await invoke<string>("read_binary", { host: c.host, port: c.port, path });
-    const mime = ext === "svg" ? "image/svg+xml" : `image/${ext === "jpg" ? "jpeg" : ext}`;
-    closeImage();
-    const box = document.createElement("div");
-    box.id = "img-view";
-    box.innerHTML = `<div class="hd"><span class="nm"></span><span class="spacer"></span><span class="sz"></span><span class="x" title="关闭">✕</span></div><div class="bd"><div class="wrap"><img alt="" /></div></div>`;
-    box.querySelector(".nm")!.textContent = path;
-    const img = box.querySelector("img") as HTMLImageElement;
-    const bd = box.querySelector(".bd") as HTMLElement;
-    img.onload = () => {
-      imgView = { img, bd, sz: box.querySelector(".sz") as HTMLElement, nw: img.naturalWidth, nh: img.naturalHeight, fit: 1, scale: 1, kb: Math.round((b64.length * 3) / 4 / 1024) };
-      imgFit();
-    };
-    img.src = `data:${mime};base64,${b64}`;
-    // Ctrl+滚轮缩放（不带 Ctrl 时照常滚动画布）；锚点交给 imgZoom 判断
-    box.addEventListener(
-      "wheel",
-      (e) => {
-        if (!e.ctrlKey) return;
-        e.preventDefault();
-        imgZoom((imgView?.scale ?? 1) * Math.exp(-e.deltaY / 500), e.clientX, e.clientY);
-      },
-      { passive: false }
-    );
-    (box.querySelector(".x") as HTMLElement).onclick = closeImage;
-    $("#editor").parentElement!.appendChild(box);
-    setMsg(path);
+    b64 = await invoke<string>("read_binary", { host: c.host, port: c.port, path });
   } catch (e) {
     setMsg(`图片打不开：${e}`);
+    return;
   }
+  const mime = ext === "svg" ? "image/svg+xml" : `image/${ext === "jpg" ? "jpeg" : ext}`;
+  const box = document.createElement("div");
+  box.className = "pv img-view";
+  box.innerHTML = `<div class="hd"><span class="tag">图片</span><span class="spacer"></span><span class="sz"></span></div><div class="bd"><div class="wrap"><img alt="" /></div></div>`;
+  const img = box.querySelector("img") as HTMLImageElement;
+  const view: ImgView = {
+    img,
+    bd: box.querySelector(".bd") as HTMLElement,
+    sz: box.querySelector(".sz") as HTMLElement,
+    nw: 0,
+    nh: 0,
+    fit: 1,
+    scale: 1,
+    kb: Math.round((b64.length * 3) / 4 / 1024),
+  };
+  const pv: Preview = {
+    path,
+    kind: "image",
+    el: box,
+    img: view,
+    dispose: () => img.removeAttribute("src"),
+  };
+  img.onload = () => {
+    view.nw = img.naturalWidth;
+    view.nh = img.naturalHeight;
+    imgFit(view);
+  };
+  img.src = `data:${mime};base64,${b64}`;
+  // Ctrl+滚轮缩放（不带 Ctrl 时照常滚动画布）；锚点交给 imgZoom 判断
+  box.addEventListener(
+    "wheel",
+    (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      imgZoom(view, view.scale * Math.exp(-e.deltaY / 500), e.clientX, e.clientY);
+    },
+    { passive: false }
+  );
+  openPreview(pv);
+  setMsg(path);
 }
 
-function closeImage() {
-  document.getElementById("img-view")?.remove();
-  imgView = null;
+// ---------- 视频预览：走 bridge 的 /media 出口按 Range 流式取，不把整个文件读进内存 ----------
+// 远端也不先下载：播放器要哪一段，就 ssh 取哪一段（拖进度条只传那一块）
+const BRIDGE = "http://127.0.0.1:7317";
+
+function mediaUrl(path: string): string {
+  const c = curCtx();
+  const q = new URLSearchParams({ path, port: String(c.port) });
+  if (c.host) q.set("host", c.host);
+  return `${BRIDGE}/media?${q.toString()}`;
 }
 
-/** Word / PowerPoint：真渲染（docx-preview / pptx-preview），关掉时 destroy + 删 DOM，内存当场还回去 */
-let docViewer: { destroy(): void } | null = null;
-// 页面按真实宽度渲染（docx 800px 上下、pptx 960px），中栏往往没这么宽 → 按比例缩到刚好放下
-let docZoomEl: HTMLElement | null = null;
-let docNaturalW = 0;
-let pdfUrl: string | null = null; // PDF 的 blob URL，关预览时要 revoke 掉
+function fmtSize(n: number): string {
+  if (!n) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
 
-function fitDoc() {
-  if (!docZoomEl) return;
-  const bd = docZoomEl.parentElement;
-  const avail = (bd?.clientWidth ?? 800) - 24;
-  if (avail <= 0 || !docNaturalW) return;
-  docZoomEl.style.zoom = String(Math.min(1, avail / docNaturalW));
+function fmtTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return "";
+  const s = Math.round(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return `${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${String(r).padStart(2, "0")}`;
+}
+
+async function openVideoTab(path: string) {
+  const c = curCtx();
+  const box = document.createElement("div");
+  box.className = "pv video-view";
+  box.innerHTML = `<div class="hd"><span class="tag">视频</span><span class="spacer"></span><span class="sz"></span></div><div class="bd"></div>`;
+  const sz = box.querySelector(".sz") as HTMLElement;
+  const bd = box.querySelector(".bd") as HTMLElement;
+
+  const v = document.createElement("video");
+  v.controls = true;
+  v.preload = "metadata";
+  v.autoplay = false;
+  v.src = mediaUrl(path);
+  let closed = false;
+  let size = 0;
+  const label = () => {
+    sz.textContent = [fmtTime(v.duration), v.videoWidth ? `${v.videoWidth}×${v.videoHeight}` : "", fmtSize(size)]
+      .filter(Boolean)
+      .join(" · ");
+  };
+
+  // 放不了（编码不支持是 WebView2 的锅）：给一条退路，别只留一块黑屏
+  const fail = (why: string) => {
+    if (closed) return; // 已经关掉了（清 src 也会触发 error，别在那里捣乱）
+    const e = document.createElement("div");
+    e.className = "err";
+    e.textContent = `${why}\n可以${c.host ? "先下载到本机，然后" : ""}用系统播放器看。`;
+    const btn = document.createElement("button");
+    btn.className = "mini";
+    btn.textContent = c.host ? "下载到本机…" : "用系统程序打开";
+    btn.onclick = () => (c.host ? void downloadEntries([path]) : openExternal(path));
+    v.remove();
+    bd.replaceChildren(e, btn);
+  };
+  v.onerror = () => {
+    const code = v.error?.code;
+    if (closed) return;
+    lastError = `video ${path}: code ${code}`;
+    fail(code === 4 ? "WebView2 找不到可播放的编码（H.264 / VP8 / VP9 / AV1 以外的格式放不了）。" : "这个视频打不开。");
+  };
+  v.onloadedmetadata = label;
+  bd.appendChild(v);
+
+  const pv: Preview = {
+    path,
+    kind: "video",
+    el: box,
+    dispose: () => {
+      closed = true;
+      v.pause();
+      v.removeAttribute("src");
+      v.load(); // 断掉连接：bridge 那边写失败会把 ssh 收掉
+    },
+  };
+  openPreview(pv);
+  setMsg(`${path}${c.host ? "（流式播放，不占本地磁盘）" : ""}`);
+  // 大小要问一下后端（远端多一个往返），不阻断播放
+  void invoke<number>("file_size", { host: c.host, port: c.port, path })
+    .then((n) => {
+      size = n;
+      label();
+    })
+    .catch(() => {});
+}
+
+// ---------- 大文件预览：只画看得见的那几十行，几百万行的日志也不卡 ----------
+// Monaco 一次性摊 20MB 文本会卡死（模型、分词、minimap 一起来），所以超过 8MB 的只读文件
+// 走这个自绘的虚拟滚动视图：行索引只存起始偏移，DOM 里永远只有一屏。
+interface TextView {
+  el: HTMLElement;
+  sc: HTMLElement;
+  rows: HTMLElement;
+  gut: HTMLElement;
+  text: string;
+  starts: Uint32Array;
+  cols: number;
+  mark: number;
+  raf: number;
+  find: { bar: HTMLElement; input: HTMLInputElement; info: HTMLElement; hits: number[]; at: number; timer: number } | null;
+}
+let TV_LH = 18; // 行高，虚拟滚动全靠它（跟 CSS 里的 line-height 对齐）
+
+/** 宽字符（中日韩）算两列，避免右边被截掉；制表符按 4 列估 */
+function tvWide(c: number): boolean {
+  return (
+    (c >= 0x1100 && c <= 0x115f) ||
+    (c >= 0x2e80 && c <= 0xa4cf) ||
+    (c >= 0xac00 && c <= 0xd7a3) ||
+    (c >= 0xf900 && c <= 0xfaff) ||
+    (c >= 0xfe30 && c <= 0xfe6f) ||
+    (c >= 0xff00 && c <= 0xff60) ||
+    (c >= 0xffe0 && c <= 0xffe6)
+  );
+}
+
+/** 扫一遍全文件：记每行起始偏移 + 最宽一行占多少列（横向滚动条宽度靠它稳定） */
+function tvIndex(s: string): { starts: Uint32Array; cols: number } {
+  const starts: number[] = [0];
+  let cols = 0;
+  let max = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 10) {
+      if (cols > max) max = cols;
+      cols = 0;
+      starts.push(i + 1);
+      continue;
+    }
+    cols += c === 9 ? 4 : c < 0x1100 ? 1 : tvWide(c) ? 2 : 1;
+  }
+  if (cols > max) max = cols;
+  return { starts: Uint32Array.from(starts), cols: Math.max(40, Math.min(max + 2, 100000)) };
+}
+
+function tvLineOf(v: TextView, idx: number): number {
+  let lo = 0;
+  let hi = v.starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (v.starts[mid] <= idx) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+function tvLineText(v: TextView, i: number): string {
+  const start = v.starts[i];
+  const end = i + 1 < v.starts.length ? v.starts[i + 1] - 1 : v.text.length;
+  const s = v.text.slice(start, end);
+  return s.endsWith("\r") ? s.slice(0, -1) : s; // CRLF 的 \r 不显示
+}
+
+/** 只重画可视区：滚动时 DOM 数量恒定，跟文件多大无关 */
+function tvPaint(v: TextView) {
+  const top = v.sc.scrollTop;
+  const first = Math.max(0, Math.floor(top / TV_LH) - 4);
+  const count = Math.ceil(v.sc.clientHeight / TV_LH) + 10;
+  const last = Math.min(v.starts.length, first + count);
+  const pad = String(v.starts.length).length;
+  const rows = document.createDocumentFragment();
+  const gut = document.createDocumentFragment();
+  for (let i = first; i < last; i++) {
+    const r = document.createElement("div");
+    r.className = "row" + (i === v.mark ? " hit" : "");
+    r.textContent = tvLineText(v, i);
+    rows.appendChild(r);
+    const g = document.createElement("div");
+    g.className = "gl" + (i === v.mark ? " hit" : "");
+    g.textContent = String(i + 1).padStart(pad, " ");
+    gut.appendChild(g);
+  }
+  v.rows.replaceChildren(rows);
+  v.gut.replaceChildren(gut);
+  const dy = `${first * TV_LH}px`;
+  v.rows.style.transform = `translateY(${dy})`;
+  v.gut.style.transform = `translateY(${dy})`;
+}
+
+function tvScrollTo(v: TextView, line: number, center = true) {
+  const i = Math.min(Math.max(0, line), v.starts.length - 1);
+  v.mark = i;
+  v.sc.scrollTop = Math.max(0, i * TV_LH - (center ? v.sc.clientHeight / 2 : 0));
+  tvPaint(v);
+}
+
+function tvSearch(v: TextView) {
+  const f = v.find;
+  if (!f) return;
+  const q = f.input.value;
+  f.hits = [];
+  f.at = 0;
+  if (q) {
+    // 转义后当字面量搜（不区分大小写）；命中太多就只留前 5000 处
+    const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+    for (let m; (m = re.exec(v.text)) && f.hits.length < 5000; ) {
+      f.hits.push(tvLineOf(v, m.index));
+      if (m.index === re.lastIndex) re.lastIndex += 1;
+    }
+  }
+  if (f.hits.length) tvScrollTo(v, f.hits[0]);
+  f.info.textContent = q ? `${f.hits.length ? 1 : 0} / ${f.hits.length}` : "";
+}
+
+function tvFindStep(v: TextView, dir: number) {
+  const f = v.find;
+  if (!f || !f.hits.length) return;
+  f.at = (f.at + dir + f.hits.length) % f.hits.length;
+  tvScrollTo(v, f.hits[f.at]);
+  f.info.textContent = `${f.at + 1} / ${f.hits.length}`;
+}
+
+async function openTextTab(path: string, content: string, size: number, line?: number) {
+  const text = languageOf(path) === "plaintext" ? stripAnsi(content) : content;
+  setMsg(`正在排版 ${baseName(path)}…`);
+
+  const box = document.createElement("div");
+  box.className = "pv text-view";
+  box.tabIndex = 0;
+  box.innerHTML =
+    `<div class="hd"><span class="tag">大文件 · 只读预览</span><span class="spacer"></span><span class="sz"></span></div>` +
+    `<div class="find hidden"><input placeholder="在当前文件里查找…" spellcheck="false" /><span class="info"></span></div>` +
+    `<div class="bd"><div class="gut"><div class="grows"></div></div><div class="sc"><div class="sizer"></div><div class="rows"></div></div></div>`;
+  const sz = box.querySelector(".sz") as HTMLElement;
+  const sc = box.querySelector(".sc") as HTMLElement;
+  const rows = box.querySelector(".rows") as HTMLElement;
+  const gut = box.querySelector(".grows") as HTMLElement;
+  const sizer = box.querySelector(".sizer") as HTMLElement;
+
+  const v: TextView = { el: box, sc, rows, gut, text, starts: new Uint32Array(0), cols: 0, mark: -1, raf: 0, find: null };
+  // 排版这一步是同步的（20MB 扫一遍 ~30ms），先把标签开出来，用户看到的是"已打开"
+  openPreview({
+    path,
+    kind: "text",
+    el: box,
+    dispose: () => {
+      if (v.raf) cancelAnimationFrame(v.raf);
+      clearTimeout(v.find?.timer ?? 0);
+    },
+  });
+  await new Promise((r) => requestAnimationFrame(r));
+  const { starts, cols } = tvIndex(text);
+  v.starts = starts;
+  v.cols = cols;
+  sizer.style.height = `${starts.length * TV_LH + TV_LH}px`;
+  sizer.style.width = `${cols}ch`;
+  sz.textContent = `${starts.length.toLocaleString()} 行 · ${fmtSize(size)}`;
+  // 行号列按位数撑开：7 位数的行号在 64px 里会被截掉
+  (box.querySelector(".gut") as HTMLElement).style.minWidth = `calc(${String(starts.length).length}ch + 18px)`;
+
+  sc.addEventListener("scroll", () => {
+    if (v.raf) return;
+    v.raf = requestAnimationFrame(() => {
+      v.raf = 0;
+      tvPaint(v);
+    });
+  });
+
+  const bar = box.querySelector(".find") as HTMLElement;
+  const input = bar.querySelector("input") as HTMLInputElement;
+  const info = bar.querySelector(".info") as HTMLElement;
+  v.find = { bar, input, info, hits: [], at: 0, timer: 0 };
+  const openFind = () => {
+    bar.classList.remove("hidden");
+    input.focus();
+    input.select();
+  };
+  input.addEventListener("input", () => {
+    clearTimeout(v.find!.timer);
+    v.find!.timer = window.setTimeout(() => tvSearch(v), 180);
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      bar.classList.add("hidden");
+      box.focus();
+      return;
+    }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!v.find!.hits.length) {
+      tvSearch(v); // 第一次回车先把结果算出来（已经跳到第一处了）
+      return;
+    }
+    tvFindStep(v, e.shiftKey ? -1 : 1);
+  });
+  box.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      e.stopPropagation();
+      openFind();
+      return;
+    }
+    if (e.key === "Escape") {
+      e.stopPropagation(); // 文档的 Esc 留给弹框/菜单，这里自己处理
+      if (!bar.classList.contains("hidden")) {
+        bar.classList.add("hidden");
+        box.focus();
+        return;
+      }
+      void closeTab(path); // 和点标签上的 ✕ 一样：真关掉这个预览标签
+    }
+  });
+  box.addEventListener("mousedown", (e) => {
+    if ((e.target as HTMLElement).tagName === "INPUT") return;
+    box.focus();
+  });
+
+  tvPaint(v);
+  if (line && line > 1) tvScrollTo(v, line - 1);
+  box.focus();
+  setMsg(`${path} · ${starts.length.toLocaleString()} 行（只读预览，Ctrl+F 查找）`);
 }
 
 function b64ToBuffer(b64: string): ArrayBuffer {
@@ -1648,7 +2177,12 @@ function b64ToBuffer(b64: string): ArrayBuffer {
   return u8.buffer;
 }
 
-async function openDoc(path: string, ext: string) {
+/**
+ * Word / PowerPoint / PDF 预览标签。
+ * PDF 交给 WebView2 自带的阅读器（不引 pdf.js）；docx/pptx 两个库都是按需 import。
+ * 每个标签自己的 blob URL / 渲染器 / 缩放都包在闭包里，关标签时一次性释放。
+ */
+async function openDocTab(path: string, ext: string) {
   if (ext === "doc" || ext === "ppt") {
     const go = await ask(
       "无法预览这种格式",
@@ -1663,19 +2197,38 @@ async function openDoc(path: string, ext: string) {
     return;
   }
   const c = curCtx();
-  setMsg(`正在解析 ${baseName(path)}…`);
-  closeDoc();
   const box = document.createElement("div");
-  box.id = "doc-view";
-  box.className = ext === "docx" ? "word" : ext === "pptx" ? "ppt" : "pdf";
-  box.innerHTML = `<div class="hd"><span class="nm"></span><span class="spacer"></span><span class="sz"></span><span class="x" title="关闭（Esc）">✕</span></div><div class="bd"></div>`;
-  const nm = box.querySelector(".nm") as HTMLElement;
-  nm.textContent = baseName(path);
-  nm.title = path;
+  box.className = `pv doc-view ${ext === "docx" ? "word" : ext === "pptx" ? "ppt" : "pdf"}`;
+  box.innerHTML = `<div class="hd"><span class="tag">${ext === "pdf" ? "PDF" : ext === "docx" ? "Word" : "PowerPoint"}</span><span class="spacer"></span><span class="sz"></span></div><div class="bd"></div>`;
   const sz = box.querySelector(".sz") as HTMLElement;
   const bd = box.querySelector(".bd") as HTMLElement;
-  (box.querySelector(".x") as HTMLElement).onclick = closeDoc;
-  $("#editor").parentElement!.appendChild(box);
+
+  let pdfUrl: string | null = null; // PDF 的 blob URL，关标签时要 revoke
+  let viewer: { destroy(): void } | null = null; // pptx 的渲染器
+  let zoomEl: HTMLElement | null = null; // 页面按真实宽度渲染，中栏往往放不下 → 按比例缩
+  let naturalW = 0;
+  const fit = () => {
+    if (!zoomEl) return;
+    const avail = (bd.clientWidth ?? 800) - 24;
+    if (avail <= 0 || !naturalW) return;
+    zoomEl.style.zoom = String(Math.min(1, avail / naturalW));
+  };
+
+  openPreview({
+    path,
+    kind: "doc",
+    el: box,
+    dispose: () => {
+      window.removeEventListener("resize", fit);
+      if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+      pdfUrl = null;
+      viewer?.destroy(); // canvas / echarts 实例都由库自己收
+      viewer = null;
+      zoomEl = null;
+      naturalW = 0;
+    },
+  });
+  setMsg(`正在解析 ${baseName(path)}…`);
   try {
     const b64 = await invoke<string>("read_binary", { host: c.host, port: c.port, path });
     const buf = b64ToBuffer(b64);
@@ -1711,26 +2264,26 @@ async function openDoc(path: string, ext: string) {
       });
       const pages = bd.querySelectorAll("section.docx").length;
       sz.textContent = pages ? `${pages} 页` : "";
-      docZoomEl = bd.querySelector(".docx-wrapper") as HTMLElement | null;
+      zoomEl = bd.querySelector(".docx-wrapper") as HTMLElement | null;
     } else {
       const { init } = await import("pptx-preview");
-      const viewer = init(bd, { width: 960, height: 540, mode: "list" });
-      docViewer = viewer; // 关的时候靠它 destroy：canvas / echarts 实例都由库自己收
-      await viewer.preview(buf);
-      sz.textContent = `${viewer.slideCount} 张幻灯片`;
+      const pv3 = init(bd, { width: 960, height: 540, mode: "list" });
+      viewer = pv3; // 关的时候靠它 destroy
+      await pv3.preview(buf);
+      sz.textContent = `${pv3.slideCount} 张幻灯片`;
       // 库默认把 wrapper 钉成一张幻灯片高、内部滚动；改成不限高，让所有页顺着往下排
       const wrap = bd.querySelector(".pptx-preview-wrapper") as HTMLElement | null;
       if (wrap) {
         wrap.style.height = "auto";
         wrap.style.overflowY = "visible";
       }
-      docZoomEl = wrap ?? (bd.firstElementChild as HTMLElement | null);
+      zoomEl = wrap ?? (bd.firstElementChild as HTMLElement | null);
     }
-    if (docZoomEl) {
-      docZoomEl.style.zoom = "1";
-      docNaturalW = (docZoomEl.firstElementChild as HTMLElement)?.offsetWidth || docZoomEl.offsetWidth;
-      fitDoc();
-      window.addEventListener("resize", fitDoc);
+    if (zoomEl) {
+      zoomEl.style.zoom = "1";
+      naturalW = (zoomEl.firstElementChild as HTMLElement)?.offsetWidth || zoomEl.offsetWidth;
+      fit();
+      window.addEventListener("resize", fit);
     }
     setMsg(`${baseName(path)} · ${sz.textContent}`);
   } catch (e) {
@@ -1739,17 +2292,6 @@ async function openDoc(path: string, ext: string) {
     bd.textContent = `${e}`;
     setMsg(`预览失败：${e}`);
   }
-}
-
-function closeDoc() {
-  if (pdfUrl) URL.revokeObjectURL(pdfUrl);
-  pdfUrl = null;
-  window.removeEventListener("resize", fitDoc);
-  docViewer?.destroy();
-  docViewer = null;
-  docZoomEl = null;
-  docNaturalW = 0;
-  document.getElementById("doc-view")?.remove();
 }
 
 /** 甩给系统默认程序（Word / WPS / PowerPoint…），NifeCode 自己不占内存 */
@@ -1793,6 +2335,7 @@ function syncMdPreview() {
 }
 
 function toggleMdPreview() {
+  if (activePreviews.get(activeId)) return; // 预览标签（PDF/图片…）上没有 Markdown 预览
   if (mdPreview) return closeMdPreview();
   const d = editor.current();
   if (!d) return;
@@ -1847,6 +2390,8 @@ async function savePath(path: string) {
 }
 
 async function saveCurrent() {
+  // 预览标签（PDF/图片/视频…）没有可保存的东西，Ctrl+S 在这里就当不存在
+  if (activePreviews.get(activeId)) return;
   const d = editor.current();
   if (!d) return;
   await savePath(d.path);
@@ -1877,7 +2422,7 @@ function clearSel() {
 }
 
 function paintSel() {
-  const activeFile = editor.current()?.path;
+  const activeFile = activeTabPath(); // 预览标签也算"当前文件"，文件树要跟着高亮
   for (const n of treeNodes()) {
     n.classList.toggle("active", sel.has(n.dataset.path!));
     n.classList.toggle("current", n.dataset.path === activeFile);
@@ -2021,6 +2566,17 @@ function treeMenu(e: Entry, paths: string[]): MenuItem[] {
     items.push({ label: "在资源管理器中显示", run: () => { void invoke("fs_reveal", { path: e.path }).catch((err) => setMsg(`打不开：${err}`)); } });
     if (!e.is_dir) items.push({ label: "用系统程序打开", run: () => openExternal(e.path) });
   }
+  // 下载：只给文件（文件夹先不做整体打包）；多选时把夹在里面的文件夹跳过
+  const files = paths.filter((p) => !isDirPath(p));
+  if (files.length) {
+    const n = files.length;
+    items.push({
+      label: host
+        ? n > 1 ? `下载 ${n} 个文件到本机…` : "下载到本机…"
+        : n > 1 ? `另存 ${n} 个文件到…` : "另存一份到…",
+      run: () => void downloadEntries(files),
+    });
+  }
   return items;
 }
 
@@ -2055,6 +2611,11 @@ function setClip(paths: string[], cut: boolean) {
   setMsg(`${cut ? "已剪切" : "已复制"} ${nm}`);
 }
 
+/** 这条路径在文件树里是不是文件夹（右键给不给「下载」靠它判断） */
+function isDirPath(path: string): boolean {
+  return [...treeNodes()].some((n) => n.dataset.path === path && n.dataset.dir === "1");
+}
+
 /** 右键菜单里的「粘贴」：本机总能粘（可能来自系统剪贴板），远端得有内部剪贴板
  *
  * 目标目录：选中的是文件夹就用它，选中的是文件就用它所在的目录，什么都没选就工作区根
@@ -2062,8 +2623,7 @@ function setClip(paths: string[], cut: boolean) {
 function pasteTarget(): string | null {
   const one = sel.size === 1 ? [...sel][0] : null;
   if (!one) return root;
-  const isDir = [...treeNodes()].some((n) => n.dataset.path === one && n.dataset.dir === "1");
-  return isDir ? one : parentOf(one);
+  return isDirPath(one) ? one : parentOf(one);
 }
 
 /** 右键菜单里的「粘贴」项 */
@@ -2130,6 +2690,70 @@ async function deleteEntry(paths: string[]) {
   fileCache = null;
   await refreshTree();
   if (done) setMsg(one ? `已删除 ${paths[0]}` : `已删除 ${done} 项`);
+}
+
+// 上次下载到哪儿（弹框默认值），存 localStorage：下回不用重新输一遍
+const DL_DIR_KEY = "nc.dl.dir";
+
+function lastDlDir(): string {
+  return ls.get(DL_DIR_KEY) || "";
+}
+
+/** 右键「下载到本机」：远端文件经 ssh 落到本机，本地文件就是复制一份
+ *
+ * 选位置用**系统自己的文件管理器**（可以点、也可以直接输路径）：
+ * 单个文件 = 另存为对话框（带文件名，同名会问是否覆盖）；多选 = 选文件夹，重名自动补 .cp
+ */
+async function downloadEntries(paths: string[]) {
+  const remote = host !== null;
+  const last = lastDlDir() || (await invoke<string | null>("download_dir").catch(() => null)) || "";
+  const one = paths.length === 1;
+  let to: string | null = null;
+  try {
+    if (one) {
+      to = await saveDialog({
+        title: remote ? "下载到本机" : "另存一份",
+        defaultPath: last ? joinPath(last, baseName(paths[0])) : baseName(paths[0]),
+      });
+    } else {
+      const dir = await pickDialog({
+        title: `把 ${paths.length} 个文件下载到…`,
+        directory: true,
+        multiple: false,
+        defaultPath: last || undefined,
+      });
+      to = Array.isArray(dir) ? dir[0] : dir;
+    }
+  } catch (e) {
+    setMsg(`打不开文件选择器：${e}`);
+    return;
+  }
+  if (!to) return;
+  // 记住的是文件夹：下次另存时直接落在这里
+  if (!one) ls.set(DL_DIR_KEY, to);
+  else {
+    const parent = parentOf(to.replace(/\\/g, "/"));
+    if (parent) ls.set(DL_DIR_KEY, parent);
+  }
+
+  setMsg(remote ? `正在下载 ${paths.length} 个文件…` : `正在复制 ${paths.length} 个文件…`);
+  const saved: string[] = [];
+  const failed: string[] = [];
+  for (const p of paths) {
+    // 单个文件 → to 是完整路径（另存为）；多个 → to 是文件夹（重名自动改名）
+    try {
+      saved.push(await invoke<string>("fs_download", { ...connArg(), path: p, to }));
+    } catch (err) {
+      failed.push(`${baseName(p)}：${err}`);
+    }
+  }
+  const verb = remote ? "下载" : "复制";
+  if (!saved.length) {
+    setMsg(`${verb}失败 —— ${failed.join("；")}`);
+    return;
+  }
+  const where = saved.length === 1 ? saved[0] : `${to}（${saved.length} 个）`;
+  setMsg(`已${verb}到 ${where}${failed.length ? `；${failed.length} 个失败：${failed.join("；")}` : ""}`);
 }
 
 async function pasteInto(dir: string) {
@@ -4297,26 +4921,31 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
     };
   });
 
-  // 图片预览：Ctrl +/- 以图像中心缩放（滚轮那份在 openImage 里）。用捕获阶段，
+  // 图片预览：Ctrl +/- 以图像中心缩放（滚轮那份在 openImageTab 里）。用捕获阶段，
   // 否则焦点还留在 Monaco 里时 Ctrl+- 会被编辑器的字体缩放吃掉
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!imgView || !e.ctrlKey || e.altKey) return;
+      if (!e.ctrlKey || e.altKey) return;
       if (e.key !== "-" && e.key !== "_" && e.key !== "+" && e.key !== "=") return;
+      const p = activePreviews.get(activeId);
+      const view = p ? ctxPreviews().get(p)?.img : undefined;
+      if (!view) return;
       // 不 stop 的话，下面那个「界面字号」的捕获监听会接着跑，预览里按 Ctrl+- 会连整个界面一起缩小
       e.preventDefault();
       e.stopPropagation();
-      const r = imgView.img.getBoundingClientRect();
+      const r = view.img.getBoundingClientRect();
       const step = e.key === "-" || e.key === "_" ? 1 / 1.25 : 1.25;
-      imgZoom(imgView.scale * step, r.left + r.width / 2, r.top + r.height / 2);
+      imgZoom(view, view.scale * step, r.left + r.width / 2, r.top + r.height / 2);
     },
     true
   );
 
   // 图片预览还停在「铺满」状态时跟着窗口重算（手动缩放过的保持不动，别把人缩放位置弄丢）
   window.addEventListener("resize", () => {
-    if (imgView && Math.abs(imgView.scale - imgView.fit) < 1e-3) imgFit();
+    for (const pv of allPreviews()) {
+      if (pv.img && Math.abs(pv.img.scale - pv.img.fit) < 1e-3) imgFit(pv.img);
+    }
   });
 
   window.addEventListener("keydown", (e) => {
@@ -4341,26 +4970,26 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
     // 标签：Ctrl+W 关、Ctrl+Tab / Ctrl+Shift+Tab 切换、Ctrl+1~9 跳
     if (e.ctrlKey && !e.shiftKey && (e.key === "w" || e.key === "W")) {
       e.preventDefault();
-      const cur = editor.current();
-      if (cur) void closeTab(cur.path);
+      const cur = activeTabPath();
+      if (cur) void closeTab(cur);
       return;
     }
     if (e.ctrlKey && e.key === "Tab") {
       e.preventDefault();
-      const paths = editor.paths();
-      const i = paths.indexOf(editor.current()?.path ?? "");
+      const paths = allTabPaths();
+      const i = paths.indexOf(activeTabPath() ?? "");
       if (paths.length > 1) {
         const next = (i + (e.shiftKey ? paths.length - 1 : 1)) % paths.length;
-        editor.show(paths[next]);
+        activateTab(paths[next]);
         renderTabs(paths[next]);
       }
       return;
     }
     if (e.ctrlKey && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
-      const p = editor.paths()[Number(e.key) - 1];
+      const p = allTabPaths()[Number(e.key) - 1];
       if (p) {
         e.preventDefault();
-        editor.show(p);
+        activateTab(p);
         renderTabs(p);
       }
       return;
@@ -4507,7 +5136,12 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") hideMenu();
     if (e.key === "Escape") closeModal();
-    if (e.key === "Escape") closeDoc();
+    // 预览是独立标签了：Esc 就是「关掉当前这个预览标签」，和 ✕ 一样
+    if (e.key === "Escape" && activePreviews.get(activeId)) {
+      const p = activePreviews.get(activeId)!;
+      const pv = ctxPreviews().get(p);
+      if (pv && pv.kind !== "text") void closeTab(p);
+    }
   });
 
   // 资源管理器键盘：F2 改名、Delete 删除。

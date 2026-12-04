@@ -17,6 +17,7 @@ pub struct Entry {
 pub struct ReadFile {
     pub content: String,
     pub mtime: u64,
+    pub size: u64,        // 字节数（前端给大文件预览显示用）
     pub encoding: String, // 猜出来的编码，保存时按它写回去
     pub huge: bool,       // 大于 8MB：前端以只读方式打开
     pub binary: bool,     // 看起来是二进制：前端要像 VS Code 那样问一句"仍然打开吗"
@@ -429,7 +430,7 @@ pub async fn read_file(
             let (content, encoding) = decode_bytes(&bytes, encoding.as_deref());
             // 带 BOM 的 UTF-16 里天然有 NUL，别误判成二进制
             let binary = !encoding.starts_with("utf-16") && looks_binary(&bytes);
-            Ok(ReadFile { content, mtime: mtime_ms(&meta), encoding, huge, binary })
+            Ok(ReadFile { content, mtime: mtime_ms(&meta), size: meta.len(), encoding, huge, binary })
         }
         Some(h) => {
             // 一次 ssh 同时拿：大小 + mtime + 内容（每次 exec 在他们那种 237ms RTT 的链路上一来一回就是 3 秒）
@@ -463,7 +464,7 @@ pub async fn read_file(
                 None => (body.to_string(), "utf-8".into()),
             };
             let binary = !encoding.starts_with("utf-16") && bytes.as_deref().is_some_and(looks_binary);
-            Ok(ReadFile { content, mtime: mtime * 1000, encoding, huge, binary })
+            Ok(ReadFile { content, mtime: mtime * 1000, size, encoding, huge, binary })
         }
     }
 }
@@ -568,6 +569,23 @@ pub async fn stat_file(host: Option<String>, port: u16, path: String) -> Result<
             .map(|m| mtime_ms(&m))
             .map_err(|e| format!("{path}: {e}")),
         Some(h) => remote_mtime(&h, port, &path),
+    }
+}
+
+/// 文件大小（字节）：视频预览的标题要显示一下，不值得为它把文件读进内存
+#[tauri::command]
+pub async fn file_size(host: Option<String>, port: u16, path: String) -> Result<u64, String> {
+    match host {
+        None => std::fs::metadata(&path)
+            .map(|m| m.len())
+            .map_err(|e| format!("{path}: {e}")),
+        Some(h) => {
+            let out = ssh_exec(&h, port, &format!("wc -c < {}", shq(&path)))?;
+            String::from_utf8_lossy(&out)
+                .trim()
+                .parse::<u64>()
+                .map_err(|e| format!("{path}: {e}"))
+        }
     }
 }
 
@@ -1422,9 +1440,211 @@ fn copy_recursive(from: &std::path::Path, to: &std::path::Path) -> std::io::Resu
     }
 }
 
+// ---------- 下载到本机 ----------
+
+/// 下载的默认落点：本机「下载」文件夹，没有就退回家目录
+#[tauri::command]
+pub fn download_dir() -> Option<String> {
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok()?;
+    let h = std::path::PathBuf::from(&home);
+    for name in ["Downloads", "下载"] {
+        let p = h.join(name);
+        if p.is_dir() {
+            return Some(p.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Some(home.replace('\\', "/"))
+}
+
+/// 在 dir 里按「重名补 .cp / .cp2 …」的规矩开一个新文件（和粘贴同一套规则，绝不覆盖已有文件）
+fn open_unique(dir: &std::path::Path, name: &str) -> Result<(std::path::PathBuf, std::fs::File), String> {
+    for round in 0..100u32 {
+        let cand = match round {
+            0 => name.to_string(),
+            1 => format!("{name}.cp"),
+            n => format!("{name}.cp{n}"),
+        };
+        let p = dir.join(&cand);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            // create_new：并发/竞态下也不会踩到别人刚建好的文件
+            Ok(f) => return Ok((p, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", p.to_string_lossy())),
+        }
+    }
+    Err("同名文件太多，换个文件夹吧".into())
+}
+
+/// 下载到本机：远端文件经一条 ssh 直接流到本地磁盘（不经过内存缓冲，大文件也不撑爆），
+/// 本地文件就是复制一份。
+///
+/// `to` 有两种：
+/// - 一个已存在的文件夹 → 按原文件名放进去，重名自动 `a.txt.cp / a.txt.cp2 …`，绝不覆盖
+/// - 完整的文件路径（系统「另存为」对话框选的）→ 写到那个名字，覆盖与否对话框那边已经问过了
+///
+/// 不管哪种，都是先写同目录的临时文件，成功了才改名过去：失败时既不留下半截文件，
+/// 也不会把原来的同名文件毁掉。
+#[tauri::command]
+pub async fn fs_download(host: Option<String>, port: u16, path: String, to: String) -> Result<String, String> {
+    check_target(&path)?;
+    let to = std::path::PathBuf::from(to.trim().trim_matches('"'));
+    let to_dir = to.is_dir();
+    let dir = if to_dir {
+        to.clone()
+    } else {
+        match to.parent() {
+            Some(p) if p.is_dir() => p.to_path_buf(),
+            _ => return Err(format!("目标文件夹不存在：{}", to.to_string_lossy())),
+        }
+    };
+    let name = path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or("拿不到文件名")?;
+
+    if let Some(h) = &host {
+        // 先问清远端那是个啥：直接 cat 一个目录，错误信息没人看得懂
+        let q = shq(&path);
+        let cmd = format!("[ -d {q} ] && echo DIR || {{ [ -f {q} ] && echo FILE || echo MISSING; }}");
+        let kind = String::from_utf8_lossy(&ssh_exec(h, port, &cmd)?).trim().to_string();
+        match kind.as_str() {
+            "FILE" => {}
+            "DIR" => return Err("文件夹暂不支持下载（可以在终端里 scp -r）".into()),
+            _ => return Err(format!("远端没有这个文件：{path}")),
+        }
+    } else if std::path::Path::new(&path).is_dir() {
+        return Err("只能下载文件，文件夹请在终端里 scp -r".into());
+    }
+
+    // 临时文件用点开头：真失败了也不显眼，且不和用户自己的文件名撞
+    let (tmp, mut file) = open_unique(&dir, &format!(".nifecode-dl-{name}"))?;
+    let cleanup = |target: &std::path::Path| {
+        let _ = std::fs::remove_file(target); // 半截文件别留在下载目录里
+    };
+
+    match host {
+        None => {
+            // 直接往已经开好的句柄里写（不再按路径开一次；Windows 上也不会跟 create_new 打架）
+            if let Err(e) = std::fs::File::open(&path).and_then(|mut src| std::io::copy(&mut src, &mut file)) {
+                drop(file);
+                cleanup(&tmp);
+                return Err(format!("{path}: {e}"));
+            }
+        }
+        Some(h) => {
+            let mut child = ssh_command(&h, port)
+                .arg(&h)
+                .arg(format!("cat -- {}", shq(&path)))
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("无法启动 ssh 客户端：{e}"))?;
+            // stderr 要有人读，否则写满管道 ssh 会卡在那里
+            let errbuf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            if let Some(e) = child.stderr.take() {
+                let eb = errbuf.clone();
+                std::thread::spawn(move || {
+                    use std::io::Read;
+                    let mut text = String::new();
+                    let _ = std::io::BufReader::new(e).read_to_string(&mut text);
+                    if let Ok(mut g) = eb.lock() {
+                        g.push_str(&text);
+                    }
+                });
+            }
+            let copied = child
+                .stdout
+                .take()
+                .ok_or_else(|| "拿不到 ssh 输出".to_string())
+                .and_then(|mut out| std::io::copy(&mut out, &mut file).map_err(|e| format!("写入失败：{e}")));
+            drop(file);
+            let status = child.wait().map_err(|e| e.to_string())?;
+            if let Err(e) = copied {
+                cleanup(&tmp);
+                return Err(e);
+            }
+            if !status.success() {
+                cleanup(&tmp);
+                let detail = errbuf.lock().map(|g| g.trim().to_string()).unwrap_or_default();
+                return Err(if detail.is_empty() {
+                    format!("下载失败（ssh 退出码 {:?}）", status.code())
+                } else {
+                    detail
+                });
+            }
+        }
+    }
+
+    // 落定：文件夹就占个不重名的位置，完整路径就直接盖上去
+    let final_path = if to_dir {
+        let (p, f) = open_unique(&to, name)?;
+        drop(f);
+        p
+    } else {
+        to.clone()
+    };
+    if let Err(e) = std::fs::rename(&tmp, &final_path) {
+        cleanup(&tmp);
+        return Err(format!("{}: {e}", final_path.to_string_lossy()));
+    }
+    Ok(final_path.to_string_lossy().replace('\\', "/"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_unique_never_overwrites() {
+        let base = std::env::temp_dir().join(format!("nifecode-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("a.txt"), "keep").unwrap();
+        let (p1, _f1) = open_unique(&base, "a.txt").unwrap();
+        assert_eq!(p1.file_name().unwrap(), "a.txt.cp");
+        let (p2, _f2) = open_unique(&base, "a.txt").unwrap();
+        assert_eq!(p2.file_name().unwrap(), "a.txt.cp2");
+        // 原来那个没被动过
+        assert_eq!(std::fs::read_to_string(base.join("a.txt")).unwrap(), "keep");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn local_download_copies_and_renames() {
+        let base = std::env::temp_dir().join(format!("nifecode-dl2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("out")).unwrap();
+        std::fs::write(base.join("a.txt"), "hello").unwrap();
+        let src = base.join("a.txt").to_string_lossy().to_string();
+        let out = base.join("out").to_string_lossy().to_string();
+
+        let p1 = tauri::async_runtime::block_on(fs_download(None, 22, src.clone(), out.clone())).unwrap();
+        assert!(p1.ends_with("/a.txt"), "{p1}");
+        assert_eq!(std::fs::read_to_string(&p1).unwrap(), "hello");
+        // 再下一次：同名文件已经在了，自动改成 a.txt.cp，源文件不动
+        let p2 = tauri::async_runtime::block_on(fs_download(None, 22, src, out)).unwrap();
+        assert!(p2.ends_with("/a.txt.cp"), "{p2}");
+        assert_eq!(std::fs::read_to_string(&p2).unwrap(), "hello");
+        // 源文件不存在：报错，并且不能在下载目录里留一个空文件（连临时文件也不能留）
+        let nope = base.join("nope.txt").to_string_lossy().to_string();
+        let out2 = base.join("out").to_string_lossy().to_string();
+        assert!(tauri::async_runtime::block_on(fs_download(None, 22, nope, out2)).is_err());
+        let left: Vec<_> = std::fs::read_dir(base.join("out")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left.len(), 2, "{left:?}"); // 只有 a.txt 和 a.txt.cp
+
+        // 「另存为」给了完整路径：直接写成那个名字（同名覆盖），不留 .cp
+        let exact = base.join("out/renamed.txt").to_string_lossy().to_string();
+        std::fs::write(&exact, "old").unwrap();
+        let p3 = tauri::async_runtime::block_on(fs_download(None, 22, base.join("a.txt").to_string_lossy().to_string(), exact.clone())).unwrap();
+        assert_eq!(p3, exact.replace('\\', "/"));
+        assert_eq!(std::fs::read_to_string(&exact).unwrap(), "hello");
+        // 目录里不能残留临时文件
+        let junk: Vec<_> = std::fs::read_dir(base.join("out")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| n.starts_with('.')).collect();
+        assert!(junk.is_empty(), "{junk:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn host_alias_is_per_port() {

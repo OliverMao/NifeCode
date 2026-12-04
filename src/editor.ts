@@ -91,7 +91,7 @@ export function languageOf(path: string): string {
 // shortcut: 只认 ANSI 转义序列，CR 覆盖/退格那种进度条残留不管，真遇到再说。
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]|\x1b/g;
 
-function stripAnsi(text: string): string {
+export function stripAnsi(text: string): string {
   return text.includes("\x1b") ? text.replace(ANSI_RE, "") : text;
 }
 

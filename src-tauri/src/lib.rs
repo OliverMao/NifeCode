@@ -25,6 +25,7 @@ pub fn run() {
         .manage(bridge::BridgeState::default())
         .manage(fwd::FwdState::default())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             bridge::spawn(app.handle().clone());
             update::cleanup_old();
@@ -46,6 +47,7 @@ pub fn run() {
             fsops::write_file,
             fsops::read_dir,
             fsops::stat_file,
+            fsops::file_size,
             fsops::stat_files,
             fsops::search,
             fwd::fwd_start,
@@ -60,6 +62,8 @@ pub fn run() {
             fsops::fs_rename,
             fsops::fs_delete,
             fsops::fs_copy,
+            fsops::fs_download,
+            fsops::download_dir,
             fsops::fs_reveal,
             fsops::list_files,
             clip::clip_files,
