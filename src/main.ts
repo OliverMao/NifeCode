@@ -3128,7 +3128,7 @@ async function refreshTree() {
       head.className = "node root";
       head.dataset.path = r.path;
       head.dataset.dir = "1";
-      head.style.paddingLeft = "8px";
+      head.style.paddingLeft = "0.8em";
       const ico = document.createElement("span");
       ico.className = "ico";
       paintIcon(ico, rootName(r), true, r.path);
@@ -3260,7 +3260,8 @@ async function renderTree(dir: string, container: HTMLElement, depth: number, si
     row.className = "node";
     row.dataset.path = e.path;
     if (e.is_dir) row.dataset.dir = "1"; // 粘贴要用：判断投中的是文件夹还是文件
-    row.style.paddingLeft = `${8 + depth * 12}px`;
+    // 用 em：跟着 --ui 缩放（12.5px 时正好 8px + 每层 12px）
+    row.style.paddingLeft = `${0.64 + depth * 0.96}em`;
     const ico = document.createElement("span");
     ico.className = "ico";
     paintIcon(ico, e.name, e.is_dir, e.path);
@@ -5556,7 +5557,7 @@ async function openDiff(path: string, oldText: string, newText: string, opts: { 
   // 放在 #main 里（而不是 body 上按 px 偏移）：只会盖住编辑器，标签栏和终端都还看得见；
   // 拖分隔条、开/关终端列时跟着自适应，不用手动算偏移。
   host_.style.cssText =
-    "position:absolute;top:35px;left:0;right:0;bottom:0;z-index:5;background:var(--bg);display:flex;flex-direction:column;";
+    "position:absolute;top:var(--h-tab);left:0;right:0;bottom:0;z-index:5;background:var(--bg);display:flex;flex-direction:column;";
   const bar = document.createElement("div");
   bar.style.cssText = "display:flex;gap:8px;align-items:center;padding:0 12px;min-height:34px;background:var(--bg-head);border-bottom:1px solid var(--line);font-size:12.5px;color:var(--fg-dim);";
   bar.innerHTML = `<span style="flex:1">${opts.title ?? "Agent 修改提案"}：${baseName(path)}</span>`;
