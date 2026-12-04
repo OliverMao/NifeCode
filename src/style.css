@@ -863,7 +863,23 @@ body {
 
 /* ---------- 浏览器标签页（内嵌网页） ---------- */
 /* 头栏和其他预览同一个模子：胶囊类型 + 一段可编辑地址 + 两个次级按钮 */
+/* 容器：#web-host 和 #editor / #preview-host 平级，铺满主区 */
+#web-host { position: absolute; inset: var(--h-tab) 0 0 0; z-index: 4; display: flex; flex-direction: column; background: var(--bg); }
+#web-host.hidden { display: none; }
+#web-host > .web-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#web-host > .web-view.hidden { display: none; }
+/* 浏览器上下文：文件标签栏、文件树、终端列都让位，主区就是网页本身 */
+#app.web-mode #activity, #app.web-mode #sidebar, #app.web-mode #term-col { display: none; }
+#app.web-mode #tabbar { display: none; }
+#app.web-mode #st-term, #app.web-mode #st-md, #app.web-mode #st-ws { display: none; } /* 这些入口在当前上下文里没意义 */
+#app.web-mode #main { grid-column: 1; }
+#app.web-mode #web-host { inset: 0; }
 .web-view .hd { gap: 8px; }
+.web-view .hd .tag {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px;
+  border-radius: 999px; background: rgba(255, 255, 255, .06);
+  color: var(--fg-dim); font-size: var(--fs-3xs);
+}
 .web-view .hd .addr {
   flex: 1; min-width: 0; height: calc(var(--ui) + 8px); padding: 0 10px;
   font: inherit; font-size: var(--fs-xs);

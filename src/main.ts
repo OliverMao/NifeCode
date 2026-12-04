@@ -46,7 +46,7 @@ function connArg() {
 // ---------- 上下文：本机 + 每个 SSH 连接各一份 ----------
 interface Ctx {
   id: string;
-  kind: "local" | "ssh";
+  kind: "local" | "ssh" | "web";
   label: string;
   host: string | null;
   port: number;
@@ -57,6 +57,8 @@ interface Ctx {
   gitRel?: string;     // 源代码管理盯着哪个仓库："" = 工作区根，否则是它下面的相对路径
   treeOpen?: Set<string>; // 这个项目上次展开了哪些文件夹（切标签回来/重连回来别又折起来）
   ws?: CtxWs;          // 来自 .code-workspace 的工作区设置（见 openWorkspaceFile）
+  url?: string;        // 浏览器上下文要加载的网址（kind==="web"）
+  webView?: WebView;   // 浏览器上下文的看板（iframe + 地址栏），切走时只隐藏
 }
 
 /** 一个工作区里的一个根目录（VS Code 的 folders[]）；name 是 folders[].name */
@@ -84,7 +86,8 @@ let activeId = "local:1";
 function saveCtxs() {
   const cur = curCtx();
   if (cur) cur.root = root;
-  const tabs = contexts.map((c) => ({
+  // 浏览器上下文是临时的（网址在菜单里记着），不跟着会话恢复
+  const tabs = contexts.filter((c) => c.kind !== "web").map((c) => ({
     id: c.id,
     kind: c.kind, // 存 kind：拖到新窗口的 SSH 标签 id 不一定以 ssh: 开头
     label: c.label,
@@ -94,7 +97,7 @@ function saveCtxs() {
     ...(c.ws ? { ws: c.ws } : {}),
     ...(c.kind === "ssh" ? { host: c.host, port: c.port } : {}),
   }));
-  ls.set(CTX_KEY, JSON.stringify({ locals: tabs, activeId }));
+  ls.set(CTX_KEY, JSON.stringify({ locals: tabs, activeId: tabs.some((t) => t.id === activeId) ? activeId : (tabs[0]?.id ?? activeId) }));
 }
 
 function restoreCtxs() {
@@ -263,13 +266,19 @@ function renderCtxBar() {
     el.className = "ctx-tab" + (c.id === activeId ? " active" : "") + (c.online === false ? " offline" : "");
     const nm = document.createElement("span");
     nm.textContent = c.kind === "ssh" ? `SSH · ${c.label}` : c.label;
-    // 标签悬停能看这份工作区有哪几个根，以及配置来自哪个 .code-workspace
-    const rs = ctxRoots(c);
-    nm.title = [c.ws?.file ? `工作区配置：${c.ws.file}` : "", ...rs.map((r) => (rs.length > 1 ? `${rootName(r)}: ${r.path}` : r.path))]
-      .filter(Boolean)
-      .join("\n");
+    if (c.kind === "web") {
+      // 浏览器上下文：悬停看完整网址，顺带说明「只看不控」
+      nm.title = `${c.url ?? ""}\n（页面内部的跳转不会同步到这里）`;
+    } else {
+      // 标签悬停能看这份工作区有哪几个根，以及配置来自哪个 .code-workspace
+      const rs = ctxRoots(c);
+      nm.title = [c.ws?.file ? `工作区配置：${c.ws.file}` : "", ...rs.map((r) => (rs.length > 1 ? `${rootName(r)}: ${r.path}` : r.path))]
+        .filter(Boolean)
+        .join("\n");
+    }
     el.appendChild(nm);
-    const closable = c.kind === "ssh" || contexts.length > 1;
+    // 本机项目至少留一个：浏览器/SSH 标签不算「还有项目」
+    const closable = c.kind !== "local" || contexts.filter((x) => x.kind === "local").length > 1;
     if (closable) {
       const x = document.createElement("span");
       x.className = "x";
@@ -278,7 +287,9 @@ function renderCtxBar() {
       x.onclick = (e) => { e.stopPropagation(); void closeContext(c.id); };
       el.appendChild(x);
     }
-    el.onpointerdown = (ev) => {      if (ev.button !== 0) return;
+    el.onpointerdown = (ev) => {
+      if (ev.button !== 0) return;
+      if (c.kind === "web") return; // 浏览器上下文不参与「拖出去成新窗口」
       tearMoved = false;
       if (holdTimer !== undefined) clearTimeout(holdTimer);
       holdTimer = window.setTimeout(() => {
@@ -321,6 +332,18 @@ function switchContext(id: string) {
   applyCtxSettings(curCtx()); // 每个工作区可以有自己的 minimap/换行配置
   void invoke("window_claim_root", { id: WIN, host, root: root ?? "", check: false }).catch(() => {});
   editor.setCtx(id);     // 编辑区跟着项目走：只看这个项目打开的文件
+  const c = curCtx();
+  // 浏览器上下文：整块主区换成网页，文件标签栏 / 文件树 / 终端列都收起来
+  if (c.kind === "web") {
+    setWebChrome(true);
+    mountWebView(c.webView!); // 只切显示，不重新加载：切回来还是原来那一页
+    renderCtxBar();
+    setConnLabel();
+    saveCtxs();
+    setMsg(c.url ?? c.label);
+    return;
+  }
+  setWebChrome(false);
   renderTabs();
   renderStatusInfo();
   bindTermSet();
@@ -335,7 +358,6 @@ function switchContext(id: string) {
   for (const p of curCtx().treeOpen ?? []) expanded.add(p);
   clearSel();
   $("#tree").innerHTML = "";
-  const c = curCtx();
   if (c.kind === "ssh" && c.online === false) {
     // 上次会话恢复出来的标签：点一下就重连，连上再回原来的目录
     $("#tree").innerHTML = `<div class="tree-tip">未连接，正在重新连接</div>`;
@@ -385,6 +407,32 @@ async function closeContext(id: string, keepSession = false) {
         }
       }
     }
+  }
+  // 浏览器上下文：关掉就是关掉——清 iframe、断连接，再把上下文摘掉
+  if (c.kind === "web") {
+    c.webView?.dispose();
+    webViews.delete(id);
+    contexts.splice(contexts.indexOf(c), 1);
+    if (activeId === id) {
+      const next = contexts.find((x) => x.kind === "local") ?? contexts[0] ?? newLocalContext();
+      activeId = next.id;
+      applyActive();
+      setWebChrome(false);
+      editor.setCtx(activeId);
+      renderTabs();
+      renderStatusInfo();
+      expanded.clear();
+      for (const p of next.treeOpen ?? []) expanded.add(p);
+      clearSel();
+      $("#tree").innerHTML = "";
+      if (root) void refreshTree();
+      renderGit(null);
+      bindTermSet();
+    }
+    renderCtxBar();
+    setConnLabel();
+    saveCtxs();
+    return;
   }
   if (c.kind === "local") {
     if (contexts.filter((x) => x.kind === "local").length <= 1 && contexts.length <= 1) return;
@@ -1283,11 +1331,6 @@ function tabMenu(p: string): MenuItem[] {
   if (right.length) items.push({ label: "关闭右侧", run: () => void closeMany(right) });
   if (clean.length) items.push({ label: "关闭已保存", run: () => void closeMany(clean) });
   if (paths.length > 1) items.push({ label: "全部关闭", run: () => void closeMany(paths) });
-  // 浏览器标签没有「路径」这个概念，只给复制网址；刷新/外部打开在标签自己的头栏里
-  if (isWebKey(p)) {
-    items.push("sep", { label: "复制网址", run: () => void copyText(webUrlOf(p)) });
-    return items;
-  }
   items.push(
     "sep",
     { label: "复制路径", run: () => copyText(p) },
@@ -1463,20 +1506,19 @@ function renderTabs(activePath?: string) {
     };
     box.appendChild(el);
   }
-  // 预览标签（图片 / Word / PDF / 视频 / 大文件 / 浏览器）：排在文本标签后面，图标用文件类型图标
-  for (const [p, pv] of ctxPreviews()) {
+  // 预览标签（图片 / Word / PDF / 视频 / 大文件）：排在文本标签后面，图标用文件类型图标
+  for (const p of ctxPreviews().keys()) {
     const el = document.createElement("div");
     el.className = "tab preview" + (p === cur ? " active" : "");
     el.dataset.path = p;
     const ico = document.createElement("span");
     ico.className = "pico";
-    if (isWebKey(p)) ico.innerHTML = iconSvg({ glyph: "globe", color: "#7aa2e8" });
-    else paintIcon(ico, baseName(p), false, p);
+    paintIcon(ico, baseName(p), false, p);
     const name = document.createElement("span");
-    name.textContent = pv.label ?? baseName(p);
+    name.textContent = baseName(p);
     name.style.overflow = "hidden";
     name.style.textOverflow = "ellipsis";
-    bindTip(el, name, pv.tooltip ?? (() => wsRelPath(p)), true);
+    bindTip(el, name, () => wsRelPath(p), true);
     const x = document.createElement("span");
     x.className = "x";
     x.textContent = "✕";
@@ -1607,7 +1649,7 @@ const VIDEO_EXT = ["mp4", "m4v", "webm", "ogv", "ogg", "mov", "mkv", "avi"];
 // 预览和文本标签一样占一个标签位：切到别的文件再切回来，PDF 不用重新解析、视频不用重新起流，
 // 关标签才真正释放。以前是盖在编辑器上的一层浮层，后面还留着上一个文件的标签、
 // 甚至还能拖到它后面的编辑器，看着像"没切过去"。
-type PreviewKind = "image" | "doc" | "video" | "text" | "web";
+type PreviewKind = "image" | "doc" | "video" | "text";
 interface Preview {
   path: string;
   kind: PreviewKind;
@@ -2585,15 +2627,11 @@ function openExternal(path: string) {
 }
 
 // ---------- 浏览器标签页（内嵌网页） ----------
-// 用途：把本机起的 Web 工具（nife webui、Jupyter、Vite 预览…）直接开在编辑器里。
+// 级别上它和「本机 / SSH」项目标签同级：浏览器占一个上下文（kind "web"），
+// 切过去时整个主区换成网页，文件标签栏、文件树、终端列都收起来 —— Web 工具不是"某个文件的预览"。
 // 实现上是 iframe：和主界面跨源，所以我们读不到页面内容 —— 地址栏记的是
 // 「我们最后一次让它加载的 URL」，页面内部的跳转不会同步回来（标签悬停提示里写明了）。
 // 只允许 http / https：file:、javascript:、data: 这些一律拒，免得变成绕过权限的壳。
-
-/** 浏览器标签在预览表里的 key：加前缀，和文件路径错开 */
-const WEB_KEY = "web:";
-const isWebKey = (p: string) => p.startsWith(WEB_KEY);
-const webUrlOf = (key: string) => key.slice(WEB_KEY.length);
 
 /** 把用户输入补成完整 URL；不是 http/https 就返回 null */
 function normalizeUrl(raw: string): URL | null {
@@ -2615,119 +2653,184 @@ function isLocalUrl(u: URL): boolean {
   return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "0.0.0.0";
 }
 
-/** 标签名：host:port（根路径不写），太长时 CSS 会截 */
+/** 上下文的标签名：host:port（根路径不写），太长时 CSS 会截 */
 function webLabel(u: URL): string {
   const port = u.port ? `:${u.port}` : "";
   const path = u.pathname === "/" ? "" : u.pathname;
   return `${u.hostname}${port}${path}`;
 }
 
-/** 开一个浏览器标签；同一个网址已经开着就切过去 */
-async function openBrowserTab(rawUrl: string) {
-  const parsed = normalizeUrl(rawUrl);
-  if (!parsed) {
-    setMsg("网址无效：仅支持 http 与 https");
-    return;
-  }
-  const key = WEB_KEY + parsed.toString();
-  if (ctxPreviews().has(key)) {
-    showPreview(key);
-    return;
-  }
+/** 一个浏览器上下文的看板：地址栏 + iframe。切走时只隐藏，切回来还是原来那一页 */
+interface WebView {
+  el: HTMLElement; // .web-view：铺满主区
+  url: string;
+  loaded: boolean; // 第一次切过去才真正发请求；之后切回来只显示，不重新加载
+  load: (next: string) => Promise<void>;
+  dispose: () => void;
+}
+const webViews = new Map<string, WebView>();
 
-  const box = document.createElement("div");
-  box.className = "pv web-view";
-  box.innerHTML =
+/** 网页容器：和 #editor / #preview-host 平级，切到浏览器上下文时显示 */
+function webHost(): HTMLElement {
+  let h = document.getElementById("web-host");
+  if (!h) {
+    h = document.createElement("div");
+    h.id = "web-host";
+    h.className = "hidden";
+    $<HTMLDivElement>("#main").appendChild(h);
+  }
+  return h;
+}
+
+/** 浏览器上下文没有文件树、没有终端列：整块主区让给它 */
+function setWebChrome(on: boolean) {
+  const app = $<HTMLDivElement>("#app");
+  app.classList.toggle("web-mode", on);
+  // 收起侧栏/终端列的那几条 :has() 规则权重比 .web-mode 高，这里直接写内联样式压过去
+  app.style.gridTemplateColumns = on ? "1fr" : "";
+  if (!on) {
+    webHost().classList.add("hidden");
+    return;
+  }
+  webHost().classList.remove("hidden");
+  $<HTMLElement>("#editor").classList.add("hidden");
+  previewHost().classList.add("hidden");
+  diffHost().classList.add("hidden");
+}
+
+/** 同一时间只显示一个浏览器上下文；其它的留在 DOM 里（抽出来再插回去 iframe 会重载） */
+function mountWebView(view: WebView) {
+  for (const el of webHost().querySelectorAll<HTMLElement>(".web-view")) {
+    el.classList.toggle("hidden", el !== view.el);
+  }
+  webHost().classList.remove("hidden");
+}
+
+function createWebView(url: string): WebView {
+  const el = document.createElement("div");
+  el.className = "web-view";
+  el.innerHTML =
     `<div class="hd"><span class="tag">浏览器</span>` +
     `<input class="addr" spellcheck="false" autocomplete="off" />` +
     `<button class="mini ghost" data-a="reload">刷新</button>` +
     `<button class="mini ghost" data-a="ext">在系统浏览器中打开</button></div>` +
     `<div class="bd"></div>`;
-  const addr = box.querySelector(".addr") as HTMLInputElement;
-  const bd = box.querySelector(".bd") as HTMLElement;
-
-  let url = parsed.toString();
+  const addr = el.querySelector(".addr") as HTMLInputElement;
+  const bd = el.querySelector(".bd") as HTMLElement;
   let closed = false;
-  const pv: Preview = {
-    path: key,
-    kind: "web",
-    el: box,
-    label: webLabel(parsed),
-    tooltip: () => `${url}\n（页面内部的跳转不会同步到这里）`,
+  const view: WebView = {
+    el,
+    url,
+    loaded: false,
+    load: async (next) => {
+      const u = normalizeUrl(next);
+      if (!u) {
+        setMsg("网址无效：仅支持 http 与 https");
+        addr.value = view.url;
+        return;
+      }
+      view.url = u.toString();
+      addr.value = view.url;
+      // 上下文标签名跟着地址走（点到别的端口时标签上也要能看出来）
+      const c = contexts.find((x) => x.webView === view);
+      if (c) {
+        c.label = webLabel(u);
+        renderCtxBar();
+      }
+      // 本机地址先探一下端口：连不上就直接说是「没在监听」，不让用户看 ERR_CONNECTION_REFUSED
+      const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+      const alive = isLocalUrl(u)
+        ? await invoke<boolean>("web_probe", { host: u.hostname.replace(/^\[|\]$/g, ""), port }).catch(() => true)
+        : true;
+      if (closed) return;
+      const target = view.url; // 闭包里用本次的地址，别读外面那个会被下一次导航改掉的变量
+      // 端口没在监听就不挂 iframe：Chromium 只会给一张 ERR_CONNECTION_REFUSED 的英文错误页，
+      // 不如自己说清楚；服务起来后点「刷新」再加载
+      if (!alive) {
+        const dead = document.createElement("div");
+        dead.className = "dead";
+        dead.innerHTML =
+          `<p>${u.hostname}:${port} 上没有服务在监听。</p>` +
+          `<p class="dim">启动服务后点右上角的「刷新」重新加载。</p>`;
+        bd.replaceChildren(dead);
+        setMsg(`${webLabel(u)}：没有服务在监听`);
+        return;
+      }
+      // 每次都换一个全新的 iframe：保证是真的重新请求，不是从缓存里拿
+      const frame = document.createElement("iframe");
+      frame.title = webLabel(u);
+      frame.src = target;
+      frame.setAttribute("referrerpolicy", "no-referrer");
+      frame.setAttribute("allow", "clipboard-read; clipboard-write; fullscreen");
+      frame.onload = () => {
+        if (closed) return;
+        setMsg(target);
+      };
+      bd.replaceChildren(frame);
+      setMsg(`正在打开 ${webLabel(u)}`);
+    },
     dispose: () => {
       closed = true;
       // 清 src 断开 SSE / WebSocket，否则关掉标签后后台还在跑
       bd.querySelector("iframe")?.setAttribute("src", "about:blank");
       bd.replaceChildren();
+      el.remove();
     },
   };
-
-  /** 把新地址加载进标签：换一个全新的 iframe，保证真的重新请求（不是从缓存里拿） */
-  const load = async (next: string) => {
-    const u = normalizeUrl(next);
-    if (!u) {
-      setMsg("网址无效：仅支持 http 与 https");
-      addr.value = url;
-      return;
-    }
-    url = u.toString();
-    addr.value = url;
-    pv.label = webLabel(u);
-    if (!closed) renderTabs(key);
-    // 本机地址先探一下端口：连不上就直接说是「没在监听」，不让用户看 ERR_CONNECTION_REFUSED
-    const local = isLocalUrl(u);
-    const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
-    const alive = local
-      ? await invoke<boolean>("web_probe", { host: u.hostname.replace(/^\[|\]$/g, ""), port }).catch(() => true)
-      : true;
-    if (closed) return;
-    const target = url; // 闭包里用本次的地址，别读外面那个会被下一次导航改掉的变量
-    // 端口没在监听就不挂 iframe：Chromium 只会给一张 ERR_CONNECTION_REFUSED 的英文错误页，
-    // 不如自己说清楚；服务起来后点「刷新」再加载
-    if (!alive) {
-      const dead = document.createElement("div");
-      dead.className = "dead";
-      dead.innerHTML =
-        `<p>${u.hostname}:${port} 上没有服务在监听。</p>` +
-        `<p class="dim">启动服务后点右上角的「刷新」重新加载。</p>`;
-      bd.replaceChildren(dead);
-      setMsg(`${webLabel(u)}：没有服务在监听`);
-      return;
-    }
-    const frame = document.createElement("iframe");
-    frame.title = pv.label ?? target;
-    frame.src = target;
-    frame.setAttribute("referrerpolicy", "no-referrer");
-    frame.setAttribute("allow", "clipboard-read; clipboard-write; fullscreen");
-    frame.onload = () => {
-      if (closed) return;
-      setMsg(target);
-    };
-    bd.replaceChildren(frame);
-    setMsg(`正在打开 ${webLabel(u)}`);
-  };
-
   addr.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation(); // 回车交给地址栏，不要冒泡成「确认弹框」
-      void load(addr.value);
+      void view.load(addr.value);
     } else if (e.key === "Escape") {
-      addr.value = url;
+      addr.value = view.url;
       addr.blur();
     }
   });
-  addr.addEventListener("blur", () => (addr.value = url));
-  (box.querySelector('[data-a="reload"]') as HTMLButtonElement).onclick = () => void load(url);
-  (box.querySelector('[data-a="ext"]') as HTMLButtonElement).onclick = () => {
-    void invoke("open_url", { url }).catch((e) => setMsg(`无法打开链接：${e}`));
+  addr.addEventListener("blur", () => (addr.value = view.url));
+  addr.value = url;
+  (el.querySelector('[data-a="reload"]') as HTMLButtonElement).onclick = () => void view.load(view.url);
+  (el.querySelector('[data-a="ext"]') as HTMLButtonElement).onclick = () => {
+    void invoke("open_url", { url: view.url }).catch((e) => setMsg(`无法打开链接：${e}`));
   };
-
-  openPreview(pv);
-  await load(url);
+  return view;
 }
 
-/** 菜单/命令面板入口：问一个网址再开 */
+/** 开一个浏览器上下文（和本机 / SSH 标签同级）；同一个网址已经开着就切过去 */
+async function openBrowserContext(rawUrl: string) {
+  const u = normalizeUrl(rawUrl);
+  if (!u) {
+    setMsg("网址无效：仅支持 http 与 https");
+    return;
+  }
+  const dup = contexts.find((c) => c.kind === "web" && c.url === u.toString());
+  if (dup) {
+    switchContext(dup.id);
+    return;
+  }
+  const id = `web:${Date.now().toString(36)}`;
+  const view = createWebView(u.toString());
+  webViews.set(id, view);
+  webHost().appendChild(view.el);
+  const ctx: Ctx = {
+    id,
+    kind: "web",
+    label: webLabel(u),
+    url: u.toString(),
+    host: null,
+    port: 22,
+    root: null,
+    webView: view,
+  };
+  contexts.push(ctx);
+  switchContext(id);
+  if (activeId === id && !view.loaded) {
+    view.loaded = true;
+    await view.load(ctx.url!);
+  }
+}
+
+/** 菜单入口：问一个网址再开 */
 async function openUrlDialog() {
   const last = ls.get("nc.web.last") ?? "";
   const v = await askText("在浏览器中打开网址", "网址", last, "http://127.0.0.1:8080/");
@@ -2738,7 +2841,7 @@ async function openUrlDialog() {
     return;
   }
   ls.set("nc.web.last", u.toString());
-  await openBrowserTab(u.toString());
+  await openBrowserContext(u.toString());
 }
 
 // ---------- Markdown 实时预览 ----------
@@ -5043,7 +5146,7 @@ async function openLink(text: string) {
     // 外网链接照旧交给系统浏览器，标签头里也有「在系统浏览器中打开」兜底
     const u = normalizeUrl(text);
     if (u && isLocalUrl(u)) {
-      await openBrowserTab(u.toString());
+      await openBrowserContext(u.toString());
       return;
     }
     try {
