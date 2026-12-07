@@ -9,7 +9,7 @@ import { getCurrentWindow, LogicalPosition } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
-import { EditorHost, languageOf, stripAnsi, type Doc } from "./editor";
+import { BINARY_EXTS, EditorHost, TEXT_EXTS, languageOf, stripAnsi, type Doc } from "./editor";
 import { renderMarkdown } from "monaco-editor/esm/vs/base/browser/markdownRenderer.js";
 import { TerminalHost } from "./terminal";
 
@@ -1848,6 +1848,11 @@ async function openFile(path: string, line?: number, focus = true) {
     await openVideoTab(path);
     return;
   }
+  // 已知的二进制后缀：按后缀名直接判掉，不读内容、也不问“大文件要不要传过来以前”那个框
+  if (BINARY_EXTS.has(ext)) {
+    await refuseBinary(path, ext);
+    return;
+  }
   try {
     // 先问大小再决定传不传：backend 远端也是一条命令里先 wc -c，
     // 超过 maxBytes 只回字节数、不回内容（不会白传一遍）
@@ -1881,7 +1886,9 @@ async function openFile(path: string, line?: number, focus = true) {
         return;
       }
     }
-    if (res.binary) {
+    if (res.binary && !TEXT_EXTS.has(ext)) {
+      // 扩展名能认出来的文本（.py/.md/.log…）不问：后缀比嗅探可靠，
+      // 否则一个带 NUL 的日志、一段压缩过的正文就会被当成二进制
       // 跟 VS Code 一样先问一句：直接摊开是一屏乱码，保存还会把原文件写坏
       const yes = await ask(
         "无法以文本方式打开",
@@ -1916,6 +1923,28 @@ async function openFile(path: string, line?: number, focus = true) {
     lastError = `open ${path}: ${e}`;
     setMsg(`打开失败：${e}`);
   }
+}
+
+/**
+ * 已知的二进制后缀（zip / exe / mp3 / ttf / db…）：不读内容、不走只读预览，直接说清楚。
+ * 以前是先把整个文件传下来 / 读进内存，再靠内容嗅探弹“是二进制文件”，
+ * 大文件还要先弹一次“要不要传 50MB 开只读预览”——两道框之后才告诉你它根本不能当文本看。
+ */
+async function refuseBinary(path: string, ext: string) {
+  const local = host === null;
+  const go = await ask(
+    "无法以文本方式打开",
+    `「<b>${baseName(path)}</b>」是 .${ext} 二进制文件，不以文本方式预览。` +
+      (local ? "<br/>可用系统默认程序打开。" : "<br/>可先在资源管理器里「下载到本机…」，再用本地程序打开。"),
+    local
+      ? [
+          { label: "取消", value: "cancel" },
+          { label: "用系统程序打开", value: "open", primary: true },
+        ]
+      : [{ label: "确定", value: "cancel", primary: true }]
+  );
+  if (go === "open") openExternal(path);
+  else setMsg(`${baseName(path)} 是二进制文件，未以文本方式打开`);
 }
 
 /**

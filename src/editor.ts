@@ -86,6 +86,48 @@ export function languageOf(path: string): string {
   return LANG[ext] ?? "plaintext";
 }
 
+/**
+ * 能当文本打开的扩展名。**按后缀名判定，不看内容**：
+ * 8MB 以上的文件走只读预览时，不能先把二进制整份传下来再靠嗅探悔悟。
+ * LANG 表里的全算文本，再加上常见纯文本 / 配置 / 日志 / 补丁类扩展名；
+ * 没有点的文件名（Dockerfile、Makefile、LICENSE…）走到的“ext”就是整个文件名。
+ */
+export const TEXT_EXTS = new Set<string>([
+  ...Object.keys(LANG),
+  // 纯文本 / 数据
+  "text", "csv", "tsv", "srt", "vtt", "ass", "ssa", "diff", "patch", "tex", "bib", "rst", "adoc", "org",
+  // 脚本 / 配置（很多没有语法高亮，但绝对是文本）
+  "cmd", "bat", "fish", "zshrc", "bashrc", "profile", "htaccess", "lock", "cfg", "conf", "config", "toml",
+  "gradle", "cmake", "mk", "mak", "in", "tpl", "hbs", "ejs", "j2", "jinja", "nginx", "service", "rules",
+  // 各种“其实都是文本”的源码/配置格式
+  "mdx", "svelte", "astro", "graphql", "gql", "proto", "tf", "tfvars", "hcl", "nix", "http", "rest", "sol",
+  "zig", "nim", "asm", "s", "ipynb", "gitattributes", "gitmodules", "npmignore", "vscodeignore",
+  "spec", "desktop", "csproj", "fsproj", "sln", "props", "targets", "plist", "xaml", "resx", "map",
+  // 常见无扩展名文件
+  "makefile", "license", "readme", "changelog", "authors", "notice", "copying", "procfile", "gemfile",
+]);
+
+/**
+ * 明确不当文本打开的扩展名：压缩包 / 可执行体 / 音频 / 字体 / 数据库 / 磁盘镜像…
+ * 图片、Office、PDF、视频有专门的预览标签，在 `openFile` 里比这里先匹配，不重复列。
+ */
+export const BINARY_EXTS = new Set<string>([
+  // 压缩包 / 安装包
+  "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz", "xz", "txz", "zst", "lz", "lz4", "cab", "iso", "dmg", "pkg", "deb", "rpm", "snap", "appx", "msix", "apk", "ipa", "jar", "war", "ear",
+  // 可执行 / 库 / 中间产物
+  "exe", "dll", "so", "dylib", "a", "lib", "o", "obj", "bin", "dat", "class", "pyc", "pyo", "pdb", "sys", "com", "msi", "scr", "efi", "wasm", "node", "ko", "rlib", "rmeta", "nupkg",
+  // 图片里没做预览的那些
+  "tif", "tiff", "heic", "heif", "avif", "jxl", "psd", "xcf", "raw", "cr2", "nef", "arw", "dng", "cur",
+  // 音频
+  "mp3", "wav", "flac", "aac", "m4a", "opus", "wma", "aiff", "aif", "mid", "midi", "amr", "ape",
+  // 视频里没做预览的那些
+  "mpeg", "mpg", "wmv", "flv", "f4v", "3gp", "3g2", "m2ts", "vob", "asf", "rmvb", "divx",
+  // 字体 / 数据库 / 镜像 / 其它
+  "ttf", "otf", "woff", "woff2", "eot", "db", "sqlite", "sqlite3", "mdb", "accdb", "idx", "ldb", "sst", "vmdk", "vhd", "vhdx", "qcow2", "ova", "ovf", "mem", "pt", "pth", "onnx", "safetensors", "ckpt", "h5", "pkl", "npz", "npy",
+  // 表格 / 演示 / 文档类（docx/pptx 有专门预览，这几个没有）：都是 zip 容器
+  "xlsx", "xls", "xlsm", "xlsb", "odt", "ods", "odp", "pages", "numbers", "key",
+]);
+
 // 日志里重定向出来的终端颜色码（ESC[0;36m 之类）在 Monaco 里只是一串奇怪符号，看着没法读。
 // 打开纯文本时去掉（设置里可以关掉）；去掉之后文件已不是原样，保存会把这些颜色码从磁盘上一并写掉。
 // shortcut: 只认 ANSI 转义序列，CR 覆盖/退格那种进度条残留不管，真遇到再说。
