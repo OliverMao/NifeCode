@@ -1762,15 +1762,9 @@ mod tests {
 
     #[test]
     fn parses_batch_dir_listing() {
-        // 一条命令里连读两个目录：M <mtime> <dir> 是头，后面跟名字列表
+        // 一条命令里连读两个目录：\001M <mtime> <dir> 是头，后面跟名字列表
         let paths = vec!["/home/u/p".to_string(), "/home/u/p/sub".to_string()];
-        let raw = b"M 1700000000 /home/u/p
-.bashrc
-docs/
-main.rs
-M 1700000001 /home/u/p/sub
-x.txt
-";
+        let raw = b"\x01M 1700000000 /home/u/p\n.bashrc\ndocs/\nmain.rs\n\x01M 1700000001 /home/u/p/sub\nx.txt\n";
         let out = parse_dir_listings(&paths, raw);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].mtime, 1_700_000_000_000);
