@@ -178,7 +178,7 @@ NIFECODE_UPDATE_URL="https://某处/latest.json" ./nifecode.exe
 
 ```json
 { "tag_name": "v0.1.5", "body": "更新说明", "assets": [
-  { "name": "NifeCode_0.2.5_x64_portable.exe", "size": 18737664,
+  { "name": "NifeCode_0.2.5_x64_portable.exe", "size": 18738176,
     "browser_download_url": "https://.../NifeCode_0.2.5_x64_portable.exe" } ] }
 ```
 
