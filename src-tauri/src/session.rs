@@ -12,6 +12,12 @@
 //!   NIFEE <id>
 //!
 //! 用 bash 读 stdin 逐行执行，所以**命令必须是单行**。
+//!
+//! 每台主机有两条通道（lane）：
+//!   Ui —— 人点了才发的命令：展开目录、打开文件、保存、提交…
+//!   Bg —— 后台轮询：stat_files（文件树 / 外部改动）、git status
+//! 两条通道各自一条 ssh、各自一个锁。以前只有一条，后台的 git status 在大仓库里
+//! 能跑好几秒，这期间窗口被它占着，人点开一个文件就得排到后面 —— 也就是"点一下卡三秒"。
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -162,13 +168,29 @@ impl Drop for Session {
     }
 }
 
+/// 通道分道：人的操作和后台轮询互不排队
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    Ui,
+    Bg,
+}
+
+impl Lane {
+    fn tag(self) -> &'static str {
+        match self {
+            Lane::Ui => "ui",
+            Lane::Bg => "bg",
+        }
+    }
+}
+
 fn pool() -> &'static Mutex<HashMap<String, Arc<Mutex<Session>>>> {
     static POOL: OnceLock<Mutex<HashMap<String, Arc<Mutex<Session>>>>> = OnceLock::new();
     POOL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn key_of(target: &str, port: u16) -> String {
-    format!("{target}:{port}")
+fn key_of(target: &str, port: u16, lane: Lane) -> String {
+    format!("{target}:{port}:{}", lane.tag())
 }
 
 /// 通过常驻通道执行；通道没建起来就返回 Err，让调用方回落到普通 ssh
@@ -176,9 +198,19 @@ fn key_of(target: &str, port: u16) -> String {
 /// 注意：`Session::open` 是慢操作（一次完整 ssh 握手，慢链路能到几秒），
 /// 所以**绝对不能持有全局 pool 锁去开通道**，否则同一时刻所有远端操作都得排队。
 pub fn exec(target: &str, port: u16, command: &str) -> Result<(i32, Vec<u8>), String> {
+    exec_on(target, port, command, Lane::Ui)
+}
+
+/// 后台轮询走这条（文件树 stat、外部改动 stat、git status）：
+/// 它卡多久都不会挡住人的操作，因为它们在不同的 ssh 通道上
+pub fn exec_bg(target: &str, port: u16, command: &str) -> Result<(i32, Vec<u8>), String> {
+    exec_on(target, port, command, Lane::Bg)
+}
+
+fn exec_on(target: &str, port: u16, command: &str, lane: Lane) -> Result<(i32, Vec<u8>), String> {
     // ssh 通道里跑的是 bash，命令里不能有换行
     let one_line = command.replace('\n', " ");
-    let k = key_of(target, port);
+    let k = key_of(target, port, lane);
 
     // 快路径：通道已经在
     let existing = lock_pool().get(&k).cloned();

@@ -48,6 +48,7 @@ pub fn run() {
             fsops::read_file,
             fsops::write_file,
             fsops::read_dir,
+            fsops::read_dirs,
             fsops::stat_file,
             fsops::file_size,
             avi::avi_meta,

@@ -296,6 +296,11 @@ fn ssh_args(target: &str, port: u16) -> Vec<String> {
             v.push("ControlPersist=120".into());
         }
     }
+    // 压一下：消息本身是 base64（比原文长 33%），文本压缩能拿回 3~5 倍；
+    // 远端 CPU 很弱（老 VPS、树葆派）时可设 NIFECODE_NO_COMPRESS=1 关掉
+    if std::env::var("NIFECODE_NO_COMPRESS").is_err() {
+        v.push("-C".into());
+    }
     if let Some(key) = current_identity(target, port) {
         v.push("-i".into());
         v.push(key);
@@ -324,8 +329,18 @@ pub(crate) fn ssh_command(target: &str, port: u16) -> Command {
 }
 
 pub(crate) fn ssh_exec(target: &str, port: u16, cmd: &str) -> Result<Vec<u8>, String> {
+    ssh_exec_lane(target, port, cmd, false)
+}
+
+/// 后台轮询专用：走 Bg 通道，和人的操作互不排队
+pub(crate) fn ssh_exec_bg(target: &str, port: u16, cmd: &str) -> Result<Vec<u8>, String> {
+    ssh_exec_lane(target, port, cmd, true)
+}
+
+fn ssh_exec_lane(target: &str, port: u16, cmd: &str, bg: bool) -> Result<Vec<u8>, String> {
     // 优先走常驻通道：一次握手，之后每条命令只花一个往返
-    match crate::session::exec(target, port, cmd) {
+    let r = if bg { crate::session::exec_bg(target, port, cmd) } else { crate::session::exec(target, port, cmd) };
+    match r {
         Ok((0, out)) => return Ok(out),
         Ok((code, out)) => {
             let msg = String::from_utf8_lossy(&out).trim().to_string();
@@ -384,36 +399,127 @@ fn sort_entries(v: &mut [Entry]) {
 #[tauri::command]
 pub async fn read_dir(host: Option<String>, port: u16, path: String) -> Result<Vec<Entry>, String> {
     match host {
-        None => {
-            let mut out = Vec::new();
-            for e in std::fs::read_dir(&path).map_err(|e| format!("{path}: {e}"))? {
-                let e = match e { Ok(e) => e, Err(_) => continue };
-                let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                out.push(Entry {
-                    name: e.file_name().to_string_lossy().to_string(),
-                    path: e.path().to_string_lossy().replace('\\', "/"),
-                    is_dir,
-                });
-            }
-            sort_entries(&mut out);
-            Ok(out)
-        }
+        None => local_entries(&path),
         Some(h) => {
             let raw = ssh_exec(&h, port, &format!("ls -p1A -- {}", shq(&path)))?;
-            let base = path.trim_end_matches('/');
-            let mut out: Vec<Entry> = String::from_utf8_lossy(&raw)
-                .lines()
-                .filter(|l| !l.is_empty() && *l != "." && *l != "..")
-                .map(|l| {
-                    let is_dir = l.ends_with('/');
-                    let name = l.trim_end_matches('/').to_string();
-                    Entry { path: format!("{base}/{name}"), name, is_dir }
-                })
-                .collect();
-            sort_entries(&mut out);
-            Ok(out)
+            Ok(parse_names(&path, &raw))
         }
     }
+}
+
+fn local_entries(path: &str) -> Result<Vec<Entry>, String> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(path).map_err(|e| format!("{path}: {e}"))? {
+        let e = match e { Ok(e) => e, Err(_) => continue };
+        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        out.push(Entry {
+            name: e.file_name().to_string_lossy().to_string(),
+            path: e.path().to_string_lossy().replace('\\', "/"),
+            is_dir,
+        });
+    }
+    sort_entries(&mut out);
+    Ok(out)
+}
+
+/// `ls -p1A` 的输出（每行一个名字，目录带尾 `/`）→ Entry 列表
+fn parse_names(dir: &str, raw: &[u8]) -> Vec<Entry> {
+    let base = dir.trim_end_matches('/');
+    let mut out: Vec<Entry> = String::from_utf8_lossy(raw)
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.is_empty() && *l != "." && *l != "..")
+        .map(|l| {
+            let is_dir = l.ends_with('/');
+            let name = l.trim_end_matches('/').to_string();
+            Entry { path: format!("{base}/{name}"), name, is_dir }
+        })
+        .collect();
+    sort_entries(&mut out);
+    out
+}
+
+/// 一个目录的内容 + 它自己的 mtime（文件树按目录签名用）
+#[derive(Serialize)]
+pub struct DirListing {
+    pub path: String,
+    pub mtime: u64,
+    pub entries: Vec<Entry>,
+}
+
+/// 一次读多个目录。文件树刷新以前是“每个展开的目录一次 ssh 往返”，
+/// 13 个目录在 237ms 的链路上就是 3 秒；现在不管展开多少目录都是一趟。
+/// 每条目录顺手把自己的 mtime 带回来，下一轮轮询只重读真的变了的那个。
+#[tauri::command]
+pub async fn read_dirs(host: Option<String>, port: u16, paths: Vec<String>) -> Result<Vec<DirListing>, String> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    match host {
+        None => Ok(local_dir_listings(&paths)),
+        Some(h) => {
+            let mut cmd = String::new();
+            for p in &paths {
+                let q = shq(p);
+                // \001M <mtime> <dir> 是这个目录的头，后面紧跟它的名字列表；
+                // \001 不会被当普通文件名列头
+                cmd.push_str(&format!(
+                    "printf '\\001M %s %s\\n' \"$(stat -c %Y -- {q} 2>/dev/null || stat -f %m -- {q} 2>/dev/null || echo 0)\" {q}; ls -p1A -- {q} 2>/dev/null; "
+                ));
+            }
+            let raw = ssh_exec(&h, port, &cmd)?;
+            Ok(parse_dir_listings(&paths, &raw))
+        }
+    }
+}
+
+fn local_dir_listings(paths: &[String]) -> Vec<DirListing> {
+    paths
+        .iter()
+        .map(|p| DirListing {
+            path: p.clone(),
+            mtime: std::fs::metadata(p).map(|m| mtime_ms(&m)).unwrap_or(0),
+            entries: local_entries(p).unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn parse_dir_listings(paths: &[String], raw: &[u8]) -> Vec<DirListing> {
+    let mut out: Vec<DirListing> = paths
+        .iter()
+        .map(|p| DirListing { path: p.clone(), mtime: 0, entries: Vec::new() })
+        .collect();
+    let text = String::from_utf8_lossy(raw);
+    let mut idx = usize::MAX;
+    for line in text.split('\n') {
+        let line = line.trim_end_matches('\r');
+        if let Some(rest) = line.strip_prefix('\u{1}') {
+            if let Some(m) = rest.strip_prefix("M ") {
+                let mut it = m.splitn(2, ' ');
+                let mt = it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                let dir = it.next().unwrap_or("");
+                if let Some(i) = paths.iter().position(|p| p == dir) {
+                    out[i].mtime = mt * 1000;
+                    idx = i;
+                }
+            }
+            continue;
+        }
+        if line.is_empty() || idx == usize::MAX {
+            continue;
+        }
+        let is_dir = line.ends_with('/');
+        let name = line.trim_end_matches('/').to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let base = out[idx].path.trim_end_matches('/').to_string();
+        out[idx].entries.push(Entry { path: format!("{base}/{name}"), name, is_dir });
+    }
+    for d in out.iter_mut() {
+        sort_entries(&mut d.entries);
+    }
+    out
 }
 
 /// 打开文本文件。`max_bytes` 是调用方愿意接收的上限（默认 HARD_MAX_BYTES）：
@@ -564,7 +670,8 @@ pub async fn stat_files(host: Option<String>, port: u16, paths: Vec<String>) -> 
                 list.join(" "),
                 list.join(" ")
             );
-            let raw = ssh_exec(&h, port, &cmd)?;
+            // 轮询走后台通道：它每 5~10 秒就跑一次，不能占着人操作的通道
+            let raw = ssh_exec_bg(&h, port, &cmd)?;
             let mut map: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
             for line in String::from_utf8_lossy(&raw).lines() {
                 if let Some((secs, name)) = line.trim().split_once(' ') {
@@ -1632,6 +1739,51 @@ pub async fn fs_download(host: Option<String>, port: u16, path: String, to: Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_batch_dir_listing_sorts_dirs_first() {
+        let base = std::env::temp_dir().join(format!("nifecode-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        std::fs::write(base.join("b.txt"), "x").unwrap();
+        std::fs::write(base.join("a.txt"), "x").unwrap();
+        let paths = vec![base.to_string_lossy().replace('\\', "/"), format!("{}/nope", base.to_string_lossy().replace('\\', "/"))];
+        let out = local_dir_listings(&paths);
+        assert_eq!(out.len(), 2);
+        let names: Vec<&str> = out[0].entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["sub", "a.txt", "b.txt"]);
+        assert!(out[0].entries[0].is_dir);
+        assert!(out[0].mtime > 0);
+        // 不存在的目录：空列表 + mtime 0，不报错（目录被删掉时树不会整片红）
+        assert!(out[1].entries.is_empty());
+        assert_eq!(out[1].mtime, 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_batch_dir_listing() {
+        // 一条命令里连读两个目录：M <mtime> <dir> 是头，后面跟名字列表
+        let paths = vec!["/home/u/p".to_string(), "/home/u/p/sub".to_string()];
+        let raw = b"M 1700000000 /home/u/p
+.bashrc
+docs/
+main.rs
+M 1700000001 /home/u/p/sub
+x.txt
+";
+        let out = parse_dir_listings(&paths, raw);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].mtime, 1_700_000_000_000);
+        // 目录排前面（和 read_dir 一致）
+        assert_eq!(out[0].entries.len(), 3);
+        assert_eq!(out[0].entries[0].name, "docs");
+        assert!(out[0].entries[0].is_dir);
+        assert_eq!(out[0].entries[0].path, "/home/u/p/docs");
+        assert_eq!(out[0].entries[1].name, ".bashrc");
+        assert_eq!(out[1].mtime, 1_700_000_001_000);
+        assert_eq!(out[1].entries.len(), 1);
+        assert_eq!(out[1].entries[0].path, "/home/u/p/sub/x.txt");
+    }
 
     #[test]
     fn open_unique_never_overwrites() {

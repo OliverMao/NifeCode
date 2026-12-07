@@ -349,6 +349,9 @@ fn serve_media(stream: &mut TcpStream, head: &str, target: &str) -> std::io::Res
                 )
             };
             let mut child = match crate::fsops::ssh_command(h, port)
+                // 视频/图片本身就是压缩过的：再压一遍只是白烧远端 CPU
+                .arg("-o")
+                .arg("Compression=no")
                 .arg(h)
                 .arg(cmd)
                 .stdout(std::process::Stdio::piped())

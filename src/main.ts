@@ -14,6 +14,8 @@ import { renderMarkdown } from "monaco-editor/esm/vs/base/browser/markdownRender
 import { TerminalHost } from "./terminal";
 
 interface Entry { name: string; path: string; is_dir: boolean }
+/** 一次批量读目录的结果：目录内容 + 它自己的 mtime（文件树轮询按目录比就靠它） */
+interface DirListing { path: string; mtime: number; entries: Entry[] }
 interface ReadFile { content: string; mtime: number; size: number; encoding: string; huge?: boolean; binary?: boolean; truncated?: boolean }
 /** 图片 / PDF / Office 预览的原始字节（size 是磁盘上的大小，不是 base64 长度） */
 interface BinaryFile { content: string; size: number }
@@ -3479,44 +3481,64 @@ async function pasteInto(dir: string) {
   await refreshTree();
 }
 
-let treeSig = "";
 let treeGen = 0;
 
-async function revealInTree(path?: string) {
-  const b0 = path ? rootOf(path) : null;
-  if (!path || !b0 || path === lastReveal) return;
-  if ($("#tree").classList.contains("hidden")) return; // 左侧不是资源管理器，别在后台白跑 ssh
-  const base = b0.replace(/[\\/]+$/, "");
-  const norm = path.replace(/\\/g, "/");
-  if (!norm.startsWith(`${base}/`)) return; // 不在当前工作区里（比如从别的工作区恢复的标签）
-  lastReveal = path;
-  let grew = false;
-  let dir = base;
-  // 去掉文件名，剩下的每一级都要展开
-  for (const d of norm.slice(base.length + 1).split("/").slice(0, -1)) {
-    dir = joinPath(dir, d);
-    if (!expanded.has(dir)) {
-      expanded.add(dir);
-      grew = true;
-    }
+/**
+ * 文件树的目录缓存。
+ * 以前：每个展开的目录各一次 `read_dir`，而它们在同一条 ssh 通道上串行排队
+ * —— 13 个目录 × 237ms ≈ 3 秒，而且这期间别的操作都得等。
+ * 现在：一次 `read_dirs` 把“根目录 + 所有已展开目录”的内容和自己的 mtime 一起拿回来，
+ * 渲染是纯函数，不再碰 IO；轮询也按目录比 mtime，只重读真的变了的那个。
+ */
+let dirCache = new Map<string, DirListing>();
+let dirCacheOwner = "";
+let treePolling = false; // 上一轮还没回来就跳过这一轮（跟本地 1.5s 不一样，远端别堆
+
+/** 树里要显示的目录：根 + 已展开的（限 80 个，别让“全展开”变成一次巨大请求） */
+function treeDirs(): string[] {
+  const roots = ctxRoots().map((r) => r.path);
+  if (!roots.length) {
+    dirCache.clear();
+    return [];
   }
-  if (grew) await refreshTree();
-  paintSel(); // refreshTree 里已经画过，没重画也要把 .current 补上
-  const row = [...treeNodes()].find((n) => n.dataset.path === path);
-  row?.scrollIntoView({ block: "nearest" });
+  if (dirCacheOwner !== activeId) {
+    dirCache.clear();
+    dirCacheOwner = activeId;
+  }
+  const inRoot = (p: string) => roots.some((r) => p === r || p.startsWith(`${r.replace(/[\\/]+$/, "")}/`));
+  return [...new Set([...roots, ...[...expanded].filter(inRoot)])].slice(0, 80);
 }
 
-async function refreshTree() {
+/** `force` 是真：全部重读；是路径数组：只重读这些（缺的目录总会补上） */
+async function refreshTree(force: string[] | true = true) {
+  const dirs = treeDirs();
+  if (!dirs.length) return;
+  const gen = ++treeGen;
+  const need = force === true ? dirs : dirs.filter((d) => force.includes(d) || !dirCache.has(d));
+  if (need.length) {
+    try {
+      const got = await invoke<DirListing[] | DirListing>("read_dirs", { ...connArg(), paths: need });
+      for (const d of Array.isArray(got) ? got : [got]) dirCache.set(d.path, d);
+    } catch (e) {
+      if (!dirCache.size) {
+        setMsg(`读取目录失败：${e}`);
+        return;
+      }
+    }
+  }
+  if (gen !== treeGen) return; // 期间又发起了一次刷新，这次的结果丢掉
+  paintTree();
+}
+
+/** 从缓存画整棵树（不碰 IO），刷新和轮询共用 */
+function paintTree() {
   const roots = ctxRoots();
   if (!roots.length) return;
-  const gen = ++treeGen;
-  // 先画到离线节点上，画完再整体换掉 #tree。
-  // 远端一次 read_dir 要跑一趟 ssh，删除后的刷新很容易和定时轮询撞在一起，
-  // 之前是先清空再异步追加，两次刷新会各追加一遍 —— 列表就重复显示了一份。
+  // 先画到离线节点上，画完再整体换掉 #tree：两次刷新撞在一起也不会重复显示
   const box = document.createElement("div");
   if (roots.length === 1) {
     // 单根：和以前一样，根下的内容直接铺在顶层（VS Code 也这样）
-    await renderTree(roots[0].path, box, 0, true);
+    renderTree(roots[0].path, box, 0);
   } else {
     // 多根：每个根一行标题（folders[].name 优先），下面缩一级铺它的内容 —— 和 VS Code 一样
     for (const r of roots) {
@@ -3548,50 +3570,70 @@ async function refreshTree() {
         treeFocus = true;
         if (expanded.has(r.path)) {
           expanded.delete(r.path);
-          head.nextElementSibling?.remove();
+          paintTree();
         } else {
           expanded.add(r.path);
-          const sub = document.createElement("div");
-          head.after(sub);
-          await renderTree(r.path, sub, 1, true);
-          paintGit();
+          await refreshTree([r.path]);
         }
         paintIcon(ico, rootName(r), true, r.path);
-        void pollTree(true);
       };
       box.appendChild(head);
       if (expanded.has(r.path)) {
         const sub = document.createElement("div");
         box.appendChild(sub);
-        await renderTree(r.path, sub, 1, true);
+        renderTree(r.path, sub, 1);
       }
     }
   }
-  if (gen !== treeGen) return; // 期间又发起了一次刷新，这次的结果丢掉
   $("#tree").replaceChildren(...box.children);
   paintSel(); // 重建行以后把多选高亮补回来
   paintGit();
-  treeSig = "";
 }
 
-/** 只 stat 一次，变了就重画：本地 1.5s / 远端 5s 一次 */
-async function pollTree(reset = false) {
-  const roots = ctxRoots();
-  if (!roots.length) return;
-  if (reset) treeSig = "";
-  const dirs = [...roots.map((r) => r.path), ...expanded].slice(0, 40);
-  let mtimes: number[];
+/** 轮询：一次 stat_files 拿所有目录的 mtime，按目录比，只重读变了的那些（本地 1.5s / 远端 5s） */
+async function pollTree() {
+  const dirs = treeDirs();
+  if (!dirs.length || treePolling) return;
+  treePolling = true;
   try {
-    mtimes = await invoke<number[]>("stat_files", { ...connArg(), paths: dirs });
+    const mtimes = await invoke<number[]>("stat_files", { ...connArg(), paths: dirs });
+    const changed = dirs.filter((d, i) => {
+      const c = dirCache.get(d);
+      return c ? (mtimes[i] ?? 0) !== c.mtime : false;
+    });
+    if (!changed.length) return;
+    const got = await invoke<DirListing[] | DirListing>("read_dirs", { ...connArg(), paths: changed });
+    for (const d of Array.isArray(got) ? got : [got]) dirCache.set(d.path, d);
+    if (!$("#tree").classList.contains("hidden")) paintTree();
   } catch {
-    return;
+    // 断线 / 目录被删：下一轮再说，不弹框
+  } finally {
+    treePolling = false;
   }
-  const sig = mtimes.join(",");
-  if (!treeSig) {
-    treeSig = sig;
-    return;
+}
+
+async function revealInTree(path?: string) {
+  const b0 = path ? rootOf(path) : null;
+  if (!path || !b0 || path === lastReveal) return;
+  if ($("#tree").classList.contains("hidden")) return; // 左侧不是资源管理器，别在后台白跑 ssh
+  const base = b0.replace(/[\\/]+$/, "");
+  const norm = path.replace(/\\/g, "/");
+  if (!norm.startsWith(`${base}/`)) return; // 不在当前工作区里（比如从别的工作区恢复的标签）
+  lastReveal = path;
+  let grew = false;
+  let dir = base;
+  // 去掉文件名，剩下的每一级都要展开
+  for (const d of norm.slice(base.length + 1).split("/").slice(0, -1)) {
+    dir = joinPath(dir, d);
+    if (!expanded.has(dir)) {
+      expanded.add(dir);
+      grew = true;
+    }
   }
-  if (sig !== treeSig) await refreshTree();
+  if (grew) await refreshTree();
+  paintSel(); // refreshTree 里已经画过，没重画也要把 .current 补上
+  const row = [...treeNodes()].find((n) => n.dataset.path === path);
+  row?.scrollIntoView({ block: "nearest" });
 }
 
 /**
@@ -3640,16 +3682,11 @@ function excludedList(paths: string[]): string[] {
   return curCtx().ws?.filesExclude?.length ? paths.filter((p) => !excluded(p)) : paths;
 }
 
-async function renderTree(dir: string, container: HTMLElement, depth: number, silent = false) {
-  let entries: Entry[];
-  try {
-    entries = await invoke<Entry[]>("read_dir", { ...connArg(), path: dir });
-  } catch (e) {
-    if (!silent) setMsg(`读取目录失败：${e}`);
-    return;
-  }
+/** 从缓存画一层目录（纯渲染，不碰 IO）；已展开的子目录递归画 */
+function renderTree(dir: string, container: HTMLElement, depth: number) {
+  const entries = dirCache.get(dir)?.entries ?? [];
   const wrap = document.createElement("div");
-  const subs: [string, HTMLElement][] = []; // 已展开的子目录，画完本级后并行拉取
+  const subs: [string, HTMLElement][] = []; // 已展开的子目录，画完本级再递归（全在内存里）
   for (const e of entries) {
     if (excluded(e.path)) continue; // files.exclude
     const row = document.createElement("div");
@@ -3710,17 +3747,11 @@ async function renderTree(dir: string, container: HTMLElement, depth: number, si
         if (ev.ctrlKey || ev.metaKey || ev.shiftKey) return; // 多选时不展开/打开
         if (expanded.has(e.path)) {
           expanded.delete(e.path);
-          row.nextElementSibling?.remove();
-          paintIcon(ico, e.name, true, e.path);
+          paintTree();
         } else {
           expanded.add(e.path);
-          paintIcon(ico, e.name, true, e.path);
-          const sub = document.createElement("div");
-          row.after(sub);
-          await renderTree(e.path, sub, depth + 1);
-          paintGit();
+          await refreshTree([e.path]); // 只读这一层，别的目录用缓存
         }
-        void pollTree(true);
       };
       // 刷新后恢复展开状态
       if (expanded.has(e.path)) {
@@ -3737,8 +3768,8 @@ async function renderTree(dir: string, container: HTMLElement, depth: number, si
     }
   }
   container.appendChild(wrap);
-  // 兄弟目录并行读：本地省掉 N 次串行 IPC，远端由常驻 ssh 通道排队、不会更慢
-  await Promise.all(subs.map(([p, box]) => renderTree(p, box, depth + 1, true)));
+  // 兄弟目录递归画（纯内存操作，不再一次目录一趟 ssh）
+  for (const [p, box] of subs) renderTree(p, box, depth + 1);
 }
 
 /** 同一个项目只让一个窗口开：别的窗口已经开着就把它顶到前面，本窗口不重复开 */
@@ -4072,7 +4103,7 @@ function closeFolder() {
   expanded.clear();
   clearSel();
   $("#tree").innerHTML = "";
-  treeSig = "";
+  dirCache.clear();
   saveCtxs();
   renderCtxBar();
   renderGit(null);
@@ -4804,8 +4835,13 @@ async function revertGit(files: GitFile[]) {
   }
 }
 
+let gitBusy = false;
 async function loadGit() {
   if (!root) { renderGit(null); return; }
+  // 定时器 8 秒一次，大仓库的 git status 可能比这还慢：上一轮没回来就跳过，
+  // 别让请求一条条排起来（远端通道再宽也顶不住堆）
+  if (gitBusy) return;
+  gitBusy = true;
   const label = $<HTMLSpanElement>("#scm-branch");
   if (label.textContent === "—") label.textContent = "读取中";
   try {
@@ -4815,6 +4851,8 @@ async function loadGit() {
     renderGit(info);
   } catch (e) {
     $<HTMLSpanElement>("#scm-branch").textContent = `Git 出错：${e}`;
+  } finally {
+    gitBusy = false;
   }
 }
 
@@ -5238,9 +5276,19 @@ async function addForward() {
 
 // ---------- 外部改动检测 ----------
 const prompted = new Set<string>();
+let extPolling = false;
 async function pollExternalChanges() {
   const docs = editor.allDocs();
-  if (docs.length === 0) return;
+  if (docs.length === 0 || extPolling) return;
+  extPolling = true;
+  try {
+    await pollExternalChanges_(docs);
+  } finally {
+    extPolling = false;
+  }
+}
+
+async function pollExternalChanges_(docs: Doc[]) {
   // 按"来自哪台机器"分组，每组一次 stat_files
   const groups = new Map<string, { host: string | null; port: number; docs: Doc[] }>();
   for (const d of docs) {
