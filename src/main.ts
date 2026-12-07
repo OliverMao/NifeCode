@@ -587,6 +587,22 @@ async function pickEncoding() {
 function setMsg(msg: string) {
   $<HTMLSpanElement>("#st-msg").textContent = msg;
 }
+
+/** 关闭流程正在跑（连点 ✕ / 正在保存）时别再叠一个 */
+let closing = false;
+/** 关闭时单个文件的保存上限：远端死链接能卡十几秒，不能让它无限期挂着 */
+const CLOSE_SAVE_TIMEOUT = 15_000;
+
+/** 给一个 Promise 加上时限：超时就抛，不让调用方无限等 */
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${what}超时（${Math.round(ms / 1000)} 秒）`)), ms);
+    p.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); }
+    );
+  });
+}
 function setConnLabel(pending?: string) {
   $<HTMLSpanElement>("#st-conn").textContent = pending ?? (host ? `SSH ${host}` : "本机");
 }
@@ -625,7 +641,9 @@ function ask(title: string, bodyHTML: string, buttons: Btn[]): Promise<string> {
     // 回车 = 点主按钮（没标 primary 就点最后一个），Esc = 取消。
     // 以前 Esc 只把框藏起来、不 resolve，等着这一下的调用方（关标签、换编码…）会永远等下去。
     const primary = acts.querySelector<HTMLButtonElement>("button:not(.secondary)") ?? (acts.lastElementChild as HTMLButtonElement | null);
-    const cancel = buttons.find((b) => !b.primary)?.value ?? buttons[buttons.length - 1].value;
+    // Esc = 「取消」。先找 value 正好是 cancel 的那个：不然 Esc 可能落到「不保存」/「仍然关闭」这种会丢改动的按钮上
+    const cancel =
+      buttons.find((b) => b.value === "cancel")?.value ?? buttons.find((b) => !b.primary)?.value ?? buttons[buttons.length - 1].value;
     dropAskKeys(); // 上一个弹框如果还挂着，先摘掉
     askKeys = (ev) => {
       if (m.classList.contains("hidden")) return;
@@ -5737,26 +5755,58 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
 
   // 关窗前把没保存的改动问一遍，别直接丢
   await getCurrentWindow().onCloseRequested(async (ev) => {
+    if (closing) {
+      // 已经在走了（连点 ✕ / 保存还在跑）：这一下不算数，别叠第二个弹框
+      ev.preventDefault();
+      return;
+    }
     const dirty = editor.dirtyDocs();
     if (!dirty.length) return;
+    ev.preventDefault();
     if (!settings.confirmClose) {
-      ev.preventDefault();
+      closing = true;
       await getCurrentWindow().destroy();
       return;
     }
-    ev.preventDefault();
-    const names = dirty.map((d) => baseName(d.path)).join("、");
-    const r = await ask("未保存的更改", `以下文件尚未保存：${names}`, [
-      { label: "全部保存并关闭", value: "save", primary: true },
-      { label: "不保存", value: "discard" },
-      { label: "取消", value: "cancel" },
-    ]);
-    if (r === "cancel") return;
-    if (r === "save") {
-      for (const d of dirty) await saveDoc(d).catch((e) => setMsg(`保存失败：${baseName(d.path)}（${e}）`));
-      if (editor.dirtyDocs().length) { setMsg("仍有文件未能保存，暂不关闭"); return; }
+    closing = true;
+    try {
+      const names = dirty.map((d) => baseName(d.path)).join("、");
+      const r = await ask("未保存的更改", `以下文件尚未保存：${names}`, [
+        { label: "全部保存并关闭", value: "save", primary: true },
+        { label: "不保存", value: "discard" },
+        { label: "取消", value: "cancel" },
+      ]);
+      if (r === "cancel") return;
+      if (r === "save") {
+        // 逐个存，带进度：远端保存可能要等一整个往返，不能只给一个“卡住了”的感觉
+        let lastError = "";
+        for (let i = 0; i < dirty.length; i++) {
+          const d = dirty[i];
+          setMsg(`正在保存 ${i + 1}/${dirty.length}：${baseName(d.path)}`);
+          await withTimeout(saveDoc(d), CLOSE_SAVE_TIMEOUT, `保存「${baseName(d.path)}」`).catch((e) => {
+            lastError = String(e);
+          });
+        }
+      }
+      // 还有脏文件（保存失败 / 超时 / 刚才选了不保存）：问一句，而不是不声不响地关上
+      const left = editor.dirtyDocs();
+      if (left.length) {
+        const go = await ask(
+          "仍有未保存的更改",
+          `${left.map((d) => `「${baseName(d.path)}」`).join("、")} 未保存。` +
+            (lastError ? `<br/><span style="color:var(--fg-faint)">${lastError}</span>` : "") +
+            `<br/><br/>仍然关闭会丢弃这些改动（本机文件会保留在崩溃快照里，下次启动可以恢复）。`,
+          [
+            { label: "取消", value: "cancel", primary: true },
+            { label: "仍然关闭", value: "close" },
+          ]
+        );
+        if (go !== "close") return;
+      }
+      await getCurrentWindow().destroy();
+    } finally {
+      closing = false;
     }
-    await getCurrentWindow().destroy();
   });
 
   // 捕获阶段：Monaco / xterm 会在自己的 mousedown 里 stopPropagation，

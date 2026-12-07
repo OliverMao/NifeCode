@@ -25,6 +25,26 @@ pub struct Session {
     seq: u64,
 }
 
+/// 单条远端命令的上限。超过就杀掉 ssh：`read_line` 没超时，一旦对端是
+/// 黑洞（休眠/断网/挂起的 NFS…），这条命令会永挂，而它还锁着通道——
+/// 同一个主机的所有远端操作（保存、轮询、树、git）都会跟着卡死。
+const CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 按 pid 把它收掉（Child 这时候在 Session 里被锁着，拿不到 &mut）
+fn kill_pid(pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut c = std::process::Command::new("taskkill");
+        c.args(["/F", "/PID", &pid.to_string()]);
+        crate::proc::hide_console(&mut c);
+        let _ = c.spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).spawn();
+    }
+}
+
 fn b64(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -86,6 +106,10 @@ impl Session {
     fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.id()
     }
 
     fn exec_raw(&mut self, command: &str) -> Result<(i32, Vec<u8>), String> {
@@ -179,8 +203,23 @@ pub fn exec(target: &str, port: u16, command: &str) -> Result<(i32, Vec<u8>), St
     };
 
     let r = {
-        let mut s = sess.lock().unwrap_or_else(|e| e.into_inner());
-        s.exec_raw(&one_line)
+        // 看门狗：一条命令超过 CMD_TIMEOUT 就把 ssh 收掉，read_line 跟着读到 EOF，
+        // 调用方拿到「通道已断开」而不是无限期等下去
+        let pid = sess.lock().unwrap_or_else(|e| e.into_inner()).pid();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(CMD_TIMEOUT);
+            if !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                kill_pid(pid);
+            }
+        });
+        let r = {
+            let mut s = sess.lock().unwrap_or_else(|e| e.into_inner());
+            s.exec_raw(&one_line)
+        };
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        r
     };
     if r.is_err() {
         // 通道坏了就丢掉，下次重开（Arc 落到底时 Drop 杀 ssh）
