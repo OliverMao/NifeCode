@@ -58,7 +58,7 @@ Windows 下 release 版常驻内存实测：**175MB**（编辑器 + 文件树 + 
   预览占着标签时编辑区就是预览，后面不会还留着一半上一个文件的编辑器
 - **图片预览**：点 `.png/.jpg/.gif/.webp/.bmp/.ico/.svg` 直接看图（带尺寸和 KB 数，本地/远端都行）；
   `Ctrl+滚轮`按鼠标位置缩放、`Ctrl+=` / `Ctrl+-` 按中心缩放（10%~1600%，下限=刚好铺满）
-- **超大文件**：超过 8MB 的文件**不进 Monaco**，走自绘的虚拟滚动预览标签（只读）：7 万行还是 70 万行，DOM 里永远只挂一屏的行，拖滚动条、翻页都不卡；标题栏显示行数和大小，`Ctrl+F` 就地查找（Enter / Shift+Enter 上下跳，命中行高亮）；96MB 以上才拒绝打开
+- **超大文件**：超过 8MB 的文件**不进 Monaco**，走自绘的虚拟滚动预览标签（只读）：7 万行还是 70 万行，DOM 里永远只挂一屏的行，拖滚动条、翻页都不卡；标题栏显示行数和大小，`Ctrl+F` 就地查找（Enter / Shift+Enter 上下跳，命中行高亮）。**打开前先问大小**：超过 8MB 会先告诉你有多少、要传多久才问你「以只读预览方式打开？」，96MB 以上直接拒绝（大小都不传，不会白传一遍）
 - **视频预览**：`mp4 / m4v / webm / ogv / ogg / mov / mkv / avi` 直接在标签里播放
   - 播放器走本机 bridge 的 `/media` 出口：**支持 Range，拖进度条只传那一段**，不会把整个视频读进内存
   - 远端（SSH）也**不用先下载**：播到哪、拖到哪，就用一条 `ssh tail|head` 取那段字节（文件大小缓存在内存里，避免每段都问一次）
@@ -146,12 +146,12 @@ UI 测试会临时把工作区切到 `<repo>/.probe/ws`（gitignored）并自己
 | 产物 | 路径 | 说明 |
 |---|---|---|
 | 免安装单文件 | `src-tauri/target/release/nifecode.exe` | 双击就跑，不写注册表、不进开始菜单，放哪都行 |
-| 安装包 | `src-tauri/target/release/bundle/nsis/NifeCode_0.2.3_x64-setup.exe` | NSIS，装到 `%LOCALAPPDATA%`，带开始菜单和卸载项 |
+| 安装包 | `src-tauri/target/release/bundle/nsis/NifeCode_0.2.4_x64-setup.exe` | NSIS，装到 `%LOCALAPPDATA%`，带开始菜单和卸载项 |
 
 两个都**不需要额外文件**（前端已内嵌进 exe）。免安装版就是那个普通 release 二进制，改个名而已：
 
 ```bash
-cp src-tauri/target/release/nifecode.exe NifeCode_0.2.3_x64_portable.exe
+cp src-tauri/target/release/nifecode.exe NifeCode_0.2.4_x64_portable.exe
 ```
 
 ## 自动更新
@@ -177,8 +177,8 @@ NIFECODE_UPDATE_URL="https://某处/latest.json" ./nifecode.exe
 
 ```json
 { "tag_name": "v0.1.5", "body": "更新说明", "assets": [
-  { "name": "NifeCode_0.2.3_x64_portable.exe", "size": 17185000,
-    "browser_download_url": "https://.../NifeCode_0.2.3_x64_portable.exe" } ] }
+  { "name": "NifeCode_0.2.4_x64_portable.exe", "size": 18727424,
+    "browser_download_url": "https://.../NifeCode_0.2.4_x64_portable.exe" } ] }
 ```
 
 ## 应用图标
@@ -373,7 +373,7 @@ SSH 标签下用菜单「打开远端文件夹…」（当前是 SSH 标签时�
 
 - 外部改动轮询在 SSH 模式下从 1.2s 降到 **3s**，窗口不可见时不轮询
 - 一次 `stat_files` 拿全部打开文件的 mtime（一条远端命令），不再每个文件一发
-- 单文件打开上限 **8MB**（远端先 `stat -c %s` 问大小，超了直接拒绝，不会白传一遍）
+- 单文件打开上限 **96MB**（8MB 以上走只读虚拟预览）；**打开前先问大小**，远端一条 `wc -c` 后就地判断，超了只回字节数、不 base64 传内容
 - git 状态在远端走一条 `git status --porcelain -z --branch`
 
 ### 远端性能：一条常驻通道
@@ -477,9 +477,14 @@ node scripts/nife.mjs diff src/a.ts new.txt  # 拿 new.txt 全文弹左右对照
 - 每个 SSH 连接一个标签，点一下就切过去；**切回本机不用断开**
 - 每个标签有自己的：工作区根目录、文件树、git 面板、搜索范围、状态栏
 - 编辑器标签页是**共享的**：本机的 README 和远端的 .bashrc 可以同时开着
+- **文档的身份是「主机 + 端口 + 路径」，不是文件名**：两台服务器上的 `/home/u/README.md` 是两个文件、两份缓冲；
+  同一台机器上的同一个文件被两个项目打开时共用一份缓冲（关掉一边，另一边的标签还在），
+  所以**不同项目里的同名文件不会串台**，关/存也不会误伤另一个项目
 - 每个文档记住自己来自哪台机器（`Doc.host`），所以**在 SSH 标签下保存本机文件，还是写本地**，不会串
+- 关项目标签时的「全部保存」、外部改动重载、Agent 的 `/save` `/diff` 都按文档自己的主机走，不看当前标签连的是谁
 - 外部改动轮询按"来自哪台机器"分组，每组一次 `stat_files`
 - `✕` 断开该连接并关掉标签；`＋` 打开 SSH 面板新建连接
+- 本机项目标签的 `✕`：有多个本机项目时就是关这个标签；只剩下一个本机项目时，它关的是**里面的文件夹**（标签留着变回空的本机，因为窗口总得有个地方开本地文件）
 - 终端不受影响：每个终端在创建时就绑定了当时的机器
 
 ## 工作区文件（兼容 VS Code 的 `.code-workspace`）
@@ -623,6 +628,6 @@ scripts/           图标生成、CDP 截图与执行（make-icon.mjs 自绘图�
 - 没有扩展系统
 - Git 面板没有分支切换/新建分支、没有 fetch 后对比 ahead/behind、没有冲突解决、没有按 hunk 暂存；拉取只做 `--ff-only`
 - Git 的 diff 是基于 `HEAD:./路径` 的整文件对比，不做行级 patch
-- 远端文件是"整文件读写"，超过 8MB 直接拒绝打开（要看得先下载或本地开）
+- 远端文件是"整文件读写"（不做增量保存），8MB 以上走只读虚拟预览、96MB 以上不开；PDF/Office/图片预览远端上限 32MB，超出只回大小不传内容
 - 搜索跳过 `.git / node_modules / target / dist / build` 和 >2MB 的文件；结果行只有一行代码片段（不显示行号，和 VS Code 一样）；正则模式不做「只搜这些文件」的 include/exclude 过滤
 - Bridge 还没鉴权，因为只监听 127.0.0.1；若将来做远程在线编辑必须加 Token + TLS

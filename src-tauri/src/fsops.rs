@@ -21,6 +21,7 @@ pub struct ReadFile {
     pub encoding: String, // 猜出来的编码，保存时按它写回去
     pub huge: bool,       // 大于 8MB：前端以只读方式打开
     pub binary: bool,     // 看起来是二进制：前端要像 VS Code 那样问一句"仍然打开吗"
+    pub truncated: bool,  // 超过调用方给的 max_bytes：只回了大小，没传内容
 }
 
 /// 像不像二进制：开头 8KB 里有 NUL，或者控制字符超过 10%（GBK/UTF-8 的高位字节不算）
@@ -415,22 +416,39 @@ pub async fn read_dir(host: Option<String>, port: u16, path: String) -> Result<V
     }
 }
 
+/// 打开文本文件。`max_bytes` 是调用方愿意接收的上限（默认 HARD_MAX_BYTES）：
+/// 超过就**只回大小、不传内容**，让前端先问一句要不要传（远端在 200ms RTT
+/// 的链路上白传 50MB 是最贵的错误）。本机也一样，不读盘。
 #[tauri::command]
 pub async fn read_file(
     host: Option<String>,
     port: u16,
     path: String,
     encoding: Option<String>,
+    max_bytes: Option<u64>,
 ) -> Result<ReadFile, String> {
+    let max = max_bytes.unwrap_or(HARD_MAX_BYTES);
     match host {
         None => {
             let meta = std::fs::metadata(&path).map_err(|e| format!("{path}: {e}"))?;
-            let huge = guard_size(meta.len(), &path)?;
+            let size = meta.len();
+            let huge = size > MAX_OPEN_BYTES;
+            if size > max {
+                return Ok(ReadFile {
+                    content: String::new(),
+                    mtime: mtime_ms(&meta),
+                    size,
+                    encoding: encoding.unwrap_or_else(|| "utf-8".into()),
+                    huge,
+                    binary: false,
+                    truncated: true,
+                });
+            }
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
             let (content, encoding) = decode_bytes(&bytes, encoding.as_deref());
             // 带 BOM 的 UTF-16 里天然有 NUL，别误判成二进制
             let binary = !encoding.starts_with("utf-16") && looks_binary(&bytes);
-            Ok(ReadFile { content, mtime: mtime_ms(&meta), size: meta.len(), encoding, huge, binary })
+            Ok(ReadFile { content, mtime: mtime_ms(&meta), size, encoding, huge, binary, truncated: false })
         }
         Some(h) => {
             // 一次 ssh 同时拿：大小 + mtime + 内容（每次 exec 在他们那种 237ms RTT 的链路上一来一回就是 3 秒）
@@ -438,7 +456,7 @@ pub async fn read_file(
             let cmd = format!(
                 "f={q}; if [ -r \"$f\" ]; then s=$(wc -c < \"$f\"); y=$(stat -c %Y -- \"$f\" 2>/dev/null || stat -f %m -- \"$f\" 2>/dev/null || echo 0); echo \"M=$s ${{y%% *}}\"; if [ \"$s\" -le {MAX} ]; then base64 -w0 -- \"$f\" 2>/dev/null || base64 \"$f\"; else echo TOOBIG; fi; else echo \"M=ERR 0\"; fi",
                 q = q,
-                MAX = HARD_MAX_BYTES
+                MAX = max
             );
             let raw = ssh_exec(&h, port, &cmd)?;
             let text = String::from_utf8_lossy(&raw).to_string();
@@ -451,20 +469,18 @@ pub async fn read_file(
                     Some((it.next()?.parse::<u64>().ok()?, it.next()?.parse::<u64>().ok()?))
                 })
                 .ok_or_else(|| format!("无法读取 {} 的信息（文件可能不存在）", path))?;
-            let huge = guard_size(size, &path)?;
-            let body = text
-                .splitn(2, '\n')
-                .nth(1)
-                .unwrap_or("")
-                .trim_start_matches("TOOBIG")
-                .trim();
+            let huge = size > MAX_OPEN_BYTES;
+            let rest = text.splitn(2, '\n').nth(1).unwrap_or("");
+            // 超限时远端只回一行 TOOBIG，没有内容
+            let truncated = size > max || rest.trim_start().starts_with("TOOBIG");
+            let body = if truncated { "" } else { rest.trim() };
             let bytes = B64.decode(body).ok();
             let (content, encoding) = match &bytes {
                 Some(b) => decode_bytes(b, encoding.as_deref()),
                 None => (body.to_string(), "utf-8".into()),
             };
-            let binary = !encoding.starts_with("utf-16") && bytes.as_deref().is_some_and(looks_binary);
-            Ok(ReadFile { content, mtime: mtime * 1000, size, encoding, huge, binary })
+            let binary = !truncated && !encoding.starts_with("utf-16") && bytes.as_deref().is_some_and(looks_binary);
+            Ok(ReadFile { content, mtime: mtime * 1000, size, encoding, huge, binary, truncated })
         }
     }
 }
@@ -650,20 +666,20 @@ pub struct SearchHit {
 }
 
 const MAX_OPEN_BYTES: u64 = 8 * 1024 * 1024;
-/// 超过这个就不开了，硬上限
+/// 默认上限：调用方没传 max_bytes 时用这个
 const HARD_MAX_BYTES: u64 = 96 * 1024 * 1024;
 
-fn guard_size(size: u64, path: &str) -> Result<bool, String> {
-    if size > HARD_MAX_BYTES {
-        return Err(format!(
-            "文件 {} MB，超过 {} MB 上限，未打开（{}）",
-            size / 1024 / 1024,
-            HARD_MAX_BYTES / 1024 / 1024,
-            path
-        ));
+/// 大小给人看：45.2 MB / 812 KB
+fn fmt_bytes(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else if n < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / 1024.0 / 1024.0)
+    } else {
+        format!("{:.2} GB", n as f64 / 1024.0 / 1024.0 / 1024.0)
     }
-    // 大于 8MB 还是给开，但标记一下，前端用只读方式打开
-    Ok(size > MAX_OPEN_BYTES)
 }
 
 const SKIP_DIRS: [&str; 9] = [".git", "node_modules", "target", "dist", "build", ".venv", "__pycache__", ".idea", ".next"];
@@ -991,7 +1007,7 @@ pub async fn replace_at(
     replacement: String,
     preserve_case: bool,
 ) -> Result<(), String> {
-    let file = read_file(host.clone(), port, path.clone(), None).await?;
+    let file = read_file(host.clone(), port, path.clone(), None, None).await?;
     let mut out = String::with_capacity(file.content.len() + 16);
     let mut hit_line = false;
     for (i, l) in file.content.split_inclusive('\n').enumerate() {
@@ -1143,30 +1159,51 @@ pub async fn find_repos(host: Option<String>, port: u16, root: String, depth: u3
     }
 }
 
-/// 图片预览：把文件原样 base64 回给前端（本地读盘 / 远端也是一次命令）
+/// 图片 / PDF / docx 这类预览要原始字节：一次调用同时回「字节」和「磁盘上的大小」
+#[derive(Serialize)]
+pub struct BinaryFile {
+    pub content: String, // base64
+    pub size: u64,       // 标题栏显示的大小（来自 stat，不是拿 base64 反算）
+}
+
+const BINARY_LIMIT: u64 = 32 * 1024 * 1024;
+
+/// 图片/PDF/Office 预览：把文件原样 base64 回给前端（本地读盘 / 远端也是一次命令）
 #[tauri::command]
-pub async fn read_binary(host: Option<String>, port: u16, path: String) -> Result<String, String> {
-    const LIMIT: u64 = 32 * 1024 * 1024;
+pub async fn read_binary(host: Option<String>, port: u16, path: String) -> Result<BinaryFile, String> {
     match host {
         None => {
             let meta = std::fs::metadata(&path).map_err(|e| format!("{path}: {e}"))?;
-            if meta.len() > LIMIT {
-                return Err(format!("{} MB，超过 32 MB 预览上限", meta.len() / 1024 / 1024));
+            let size = meta.len();
+            if size > BINARY_LIMIT {
+                return Err(format!("文件 {}，超过 {} 预览上限", fmt_bytes(size), fmt_bytes(BINARY_LIMIT)));
             }
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-            Ok(B64.encode(bytes))
+            Ok(BinaryFile { content: B64.encode(bytes), size })
         }
         Some(h) => {
+            // 一条命令里先把大小问到，超了就只回大小、不 base64（不白传一遍）
             let cmd = format!(
-                "f={}; s=$(wc -c < \"$f\") || exit 1; if [ \"$s\" -gt {LIMIT} ]; then echo TOOBIG; else base64 -w0 -- \"$f\" 2>/dev/null || base64 \"$f\"; fi",
-                shq(&path)
+                "f={q}; s=$(wc -c < \"$f\") || exit 1; echo \"S=$s\"; if [ \"$s\" -le {LIMIT} ]; then base64 -w0 -- \"$f\" 2>/dev/null || base64 \"$f\"; fi",
+                q = shq(&path),
+                LIMIT = BINARY_LIMIT
             );
             let raw = ssh_exec(&h, port, &cmd)?;
-            let text = String::from_utf8_lossy(&raw).trim().to_string();
-            if text == "TOOBIG" {
-                return Err("超过 32 MB 预览上限".into());
+            let text = String::from_utf8_lossy(&raw).to_string();
+            let (size, body) = match text.split_once('\n') {
+                Some((head, rest)) => (
+                    head.trim().strip_prefix("S=").and_then(|v| v.parse::<u64>().ok()),
+                    rest.trim(),
+                ),
+                None => (None, ""),
+            };
+            let Some(size) = size else {
+                return Err(format!("无法读取 {} 的大小", path));
+            };
+            if size > BINARY_LIMIT {
+                return Err(format!("文件 {}，超过 {} 预览上限", fmt_bytes(size), fmt_bytes(BINARY_LIMIT)));
             }
-            Ok(text.replace(['\n', '\r'], ""))
+            Ok(BinaryFile { content: body.replace(['\n', '\r'], ""), size })
         }
     }
 }
@@ -1224,7 +1261,7 @@ pub async fn replace_all(
                     continue;
                 }
                 let abs = format!("{}/{}", cwd.trim_end_matches('/'), rel);
-                let file = read_file(Some(h.clone()), port, abs.clone(), None).await?;
+                let file = read_file(Some(h.clone()), port, abs.clone(), None, None).await?;
                 let (next, n) = replace_text(&file.content, &m, &replacement, keep);
                 if n == 0 {
                     continue;
@@ -1643,6 +1680,34 @@ mod tests {
         // 目录里不能残留临时文件
         let junk: Vec<_> = std::fs::read_dir(base.join("out")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| n.starts_with('.')).collect();
         assert!(junk.is_empty(), "{junk:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_file_returns_size_before_content() {
+        // 先问大小：超过调用方给的上限就只回字节数，不读盘（远端的白传 50MB 就是这么省下来的）
+        let base = std::env::temp_dir().join(format!("nifecode-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let p = base.join("big.txt").to_string_lossy().to_string();
+        std::fs::write(&p, "0123456789").unwrap();
+
+        let small = tauri::async_runtime::block_on(read_file(None, 22, p.clone(), None, Some(4))).unwrap();
+        assert!(small.truncated, "超过 4 字节应该只回大小");
+        assert_eq!(small.size, 10);
+        assert!(small.content.is_empty());
+        assert!(!small.binary);
+
+        // 上限给够：拿到正文，truncated = false
+        let full = tauri::async_runtime::block_on(read_file(None, 22, p.clone(), None, Some(1024))).unwrap();
+        assert!(!full.truncated);
+        assert_eq!(full.content, "0123456789");
+        assert_eq!(full.size, 10);
+
+        // 不传上限就走默认（96MB）：普通文件照样能开
+        let dflt = tauri::async_runtime::block_on(read_file(None, 22, p, None, None)).unwrap();
+        assert!(!dflt.truncated);
+        assert_eq!(dflt.content, "0123456789");
         let _ = std::fs::remove_dir_all(&base);
     }
 

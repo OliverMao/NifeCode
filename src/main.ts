@@ -9,12 +9,19 @@ import { getCurrentWindow, LogicalPosition } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
-import { EditorHost, languageOf, stripAnsi } from "./editor";
+import { EditorHost, languageOf, stripAnsi, type Doc } from "./editor";
 import { renderMarkdown } from "monaco-editor/esm/vs/base/browser/markdownRenderer.js";
 import { TerminalHost } from "./terminal";
 
 interface Entry { name: string; path: string; is_dir: boolean }
-interface ReadFile { content: string; mtime: number; size?: number; encoding: string; huge?: boolean; binary?: boolean }
+interface ReadFile { content: string; mtime: number; size: number; encoding: string; huge?: boolean; binary?: boolean; truncated?: boolean }
+/** 图片 / PDF / Office 预览的原始字节（size 是磁盘上的大小，不是 base64 长度） */
+interface BinaryFile { content: string; size: number }
+
+/** 直接进编辑器（Monaco）的上限：再大就不进模型了，走只读虚拟滚动预览 */
+const TEXT_SOFT_MAX = 8 * 1024 * 1024;
+/** 硬上限：再大就不开了。backend 先问大小，超了就只回字节数，不传内容 */
+const TEXT_HARD_MAX = 96 * 1024 * 1024;
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -253,7 +260,7 @@ async function tearOut(id: string) {
     setMsg(`新窗口打开失败：${e}`);
     return;
   }
-  if (contexts.length > 1) await closeContext(id, c.kind === "ssh");
+  if (contexts.length > 1) await closeContext(id, c.kind === "ssh", true);
   setMsg(`已将「${c.label}」移到新窗口`);
 }
 
@@ -277,13 +284,16 @@ function renderCtxBar() {
         .join("\n");
     }
     el.appendChild(nm);
-    // 本机项目至少留一个：浏览器/SSH 标签不算「还有项目」
-    const closable = c.kind !== "local" || contexts.filter((x) => x.kind === "local").length > 1;
+    // 本机标签至少留一个（编辑器总得有个地方开文件）：
+    // 有多个本机项目时 ✕ 就是关标签；只剩这一个时 ✕ 关的是它里面的文件夹（标签留着变回空的本机）
+    const localSolo = contexts.filter((x) => x.kind === "local").length <= 1;
+    const closable = c.kind !== "local" || !localSolo || ctxRoots(c).length > 0;
     if (closable) {
       const x = document.createElement("span");
       x.className = "x";
       x.textContent = "✕";
-      x.title = c.kind === "ssh" ? "断开此连接" : "关闭此标签页";
+      x.title =
+        c.kind === "ssh" ? "断开此连接" : c.kind === "web" ? "关闭此页面" : localSolo ? "关闭文件夹" : "关闭此标签页";
       x.onclick = (e) => { e.stopPropagation(); void closeContext(c.id); };
       el.appendChild(x);
     }
@@ -385,24 +395,24 @@ async function reconnectCtx(c: Ctx) {
   await connectProfile(prof);
 }
 
-async function closeContext(id: string, keepSession = false) {
+async function closeContext(id: string, keepSession = false, detach = false) {
   const c = contexts.find((x) => x.id === id);
   if (!c) return;
   // 这个项目里还有没保存的文件：先问，别直接连缓冲区一起扔掉
-  const dirties = editor.dirtyOf(id);
+  const dirties = editor.docsOf(id).filter((d) => editor.isDirty(d));
   if (dirties.length) {
-    const r = await ask("未保存的更改", `「${c.label}」中还有 ${dirties.length} 个文件未保存：${dirties.map(baseName).join("、")}。`, [
+    const r = await ask("未保存的更改", `「${c.label}」中还有 ${dirties.length} 个文件未保存：${dirties.map((d) => baseName(d.path)).join("、")}。`, [
       { label: "全部保存", value: "save", primary: true },
       { label: "不保存", value: "discard" },
       { label: "取消", value: "cancel" },
     ]);
     if (r === "cancel") return;
     if (r === "save") {
-      for (const p of dirties) {
+      for (const d of dirties) {
         try {
-          await savePathRaw(p);
+          await saveDoc(d);
         } catch (e) {
-          setMsg(`保存失败：${baseName(p)}（${e}）`);
+          setMsg(`保存失败：${baseName(d.path)}（${e}）`);
           return;
         }
       }
@@ -435,10 +445,20 @@ async function closeContext(id: string, keepSession = false) {
     return;
   }
   if (c.kind === "local") {
-    if (contexts.filter((x) => x.kind === "local").length <= 1 && contexts.length <= 1) return;
+    const locals = contexts.filter((x) => x.kind === "local");
+    // 最后一个本机标签不删（编辑器总得有个地方开文件）：✕ 只把里面的文件夹关掉。
+    // 拖到新窗口（detach）是另一回事：标签确实走了，本窗口补一个空的本机
+    if (locals.length <= 1 && !detach) {
+      if (!ctxRoots(c).length) return;
+      closeFolderOf(c);
+      renderCtxBar();
+      setMsg("已关闭文件夹");
+      return;
+    }
     contexts.splice(contexts.indexOf(c), 1);
+    let next = contexts.find((x) => x.kind === "local");
+    if (!next) next = newLocalContext();
     if (activeId === id) {
-      const next = contexts.find((x) => x.kind === "local") ?? contexts[0];
       activeId = next.id;
       applyActive();
       editor.dropCtx(id);
@@ -552,8 +572,9 @@ async function pickEncoding() {
       port: d.port,
       path: d.path,
       encoding: r,
+      maxBytes: TEXT_HARD_MAX,
     });
-    editor.reopen(d.path, res.content, res.mtime, res.encoding);
+    editor.reopenDoc(d, res.content, res.mtime, res.encoding);
     editor.setEncoding(d.path, res.encoding);
     renderTabs(d.path);
     renderStatusInfo();
@@ -729,22 +750,22 @@ async function runUpdateCheck(manual: boolean): Promise<"none" | "found" | "fail
 // ---------- 未保存内容快照（崩溃/断电后还能捞回来） ----------
 const DIRTY_KEY = "dirty-buffers";
 let dirtySig = "";
-/** shortcut: 只存本机文档，远端要靠连接才能恢复；单文件超过 2MB 不存，升级点：存到磁盘而不是 localStorage */
 function snapshotDirty() {
-  const paths = editor.dirtyPaths();
+  const docs = editor.dirtyDocs();
   // 内容一个字都没变就别再 getValue + stringify 一遍：这函数每 3 秒跑一次，
   // 大文件全量序列化是同步的，会实打实地卡住打字（versionId 是免费的）
-  const sig = paths
-    .map((p) => p + ":" + editor.docsFor(p)!.model.getAlternativeVersionId())
-    .join("|");
+  const sig = docs.map((d) => `${d.key}:${d.model.getAlternativeVersionId()}`).join("|");
   if (sig === dirtySig) return;
   dirtySig = sig;
-  const list = paths
-    .map((p) => {
-      const d = editor.docsFor(p)!;
-      return { path: p, content: d.model.getValue().slice(0, 2_000_000), encoding: d.encoding, ctx: editor.ctxOf(p) ?? activeId };
-    })
-    .filter((it) => !editor.docsFor(it.path)?.host);
+  const list = docs
+    // shortcut: 只存本机文档，远端要靠连接才能恢复；单文件超过 2MB 不存，升级点：存到磁盘而不是 localStorage
+    .filter((d) => !d.host)
+    .map((d) => ({
+      path: d.path,
+      content: d.model.getValue().slice(0, 2_000_000),
+      encoding: d.encoding,
+      ctx: editor.ctxsOf(d)[0] ?? activeId,
+    }));
   try {
     if (list.length) ls.set(DIRTY_KEY, JSON.stringify(list));
     else ls.remove(DIRTY_KEY);
@@ -1258,7 +1279,8 @@ function closeGone(paths: string[]) {
   });
   const cur = activeTabPath();
   const order = allTabPaths();
-  for (const p of editor.allPaths()) if (under(p)) editor.close(p);
+  // 只关当前项目里的标签：同样的路径在别的项目里也开着时，那是另一边的标签
+  for (const p of editor.paths()) if (under(p)) editor.close(p);
   for (const p of [...ctxPreviews().keys()]) if (under(p)) removePreview(p);
   if (!cur || !under(cur)) {
     renderTabs(); // 关的不是当前标签，重画一遍就完事
@@ -1770,18 +1792,21 @@ function activateTab(p: string) {
 }
 
 async function openFile(path: string, line?: number, focus = true) {
+  const c = curCtx();
   path = openAs(path); // 同一个文件换个写法又开一次 → 回到已经开着的那份，不再堆一个新标签
   // 预览已经开着这个文件：切过去就行（PDF/视频重新解析一遍很贵）
   if (ctxPreviews().has(path)) {
     showPreview(path);
     return;
   }
-  editor.adopt(path, curCtx().host, curCtx().port); // 开在另一个工作区/SSH 标签里的同一个文件：挪过来，否则这边没标签可关
-  if (editor.has(path)) {
-    editor.show(path, focus);
-    const shown = editor.current()?.path === path;
+  // 同一台机器上的同一个文件（可能开在别的项目里）：挂到当前项目，不用再读一遍盘。
+  // 换成另一台机器上的同名路径就是另一个文件，不能挂上来（否则内容会串台）
+  const known = editor.docByResource(path, c.host, c.port);
+  if (known) {
+    editor.show(known.path, focus);
+    const shown = editor.current()?.path === known.path;
     if (line && shown) editor.revealLine(line);
-    renderTabs(shown ? path : undefined);
+    renderTabs(shown ? known.path : undefined);
     return;
   }
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
@@ -1798,10 +1823,38 @@ async function openFile(path: string, line?: number, focus = true) {
     return;
   }
   try {
-    const c = curCtx();
-    // 大文件读盘 + 过 IPC 要一阵子（75MB 约 3 秒），先说一声，别让人以为没反应
+    // 先问大小再决定传不传：backend 远端也是一条命令里先 wc -c，
+    // 超过 maxBytes 只回字节数、不回内容（不会白传一遍）
     setMsg(`正在打开 ${baseName(path)}`);
-    const res = await invoke<ReadFile>("read_file", { host: c.host, port: c.port, path });
+    let res = await invoke<ReadFile>("read_file", { host: c.host, port: c.port, path, maxBytes: TEXT_SOFT_MAX });
+    if (res.truncated) {
+      if (res.size > TEXT_HARD_MAX) {
+        setMsg(`打开失败：文件 ${fmtSize(res.size)}，超过 ${fmtSize(TEXT_HARD_MAX)} 上限`);
+        return;
+      }
+      // 8MB 以上的文本进了 Monaco 会把界面卡死，只走自绘的虚拟滚动预览：
+      // 但先告诉人要传多少，别让人对着一动不动界面等（远端特别重要）
+      const ok = await ask(
+        "大文件",
+        `「<b>${baseName(path)}</b>」有 ${fmtSize(res.size)}，` +
+          `${c.host ? "需要从远端传过来" : "需要整份读进内存"}才能显示。<br>` +
+          `将以只读预览方式打开（不进编辑器，Ctrl+F 仍可查找）。`,
+        [
+          { label: "取消", value: "no" },
+          { label: "打开", value: "ok", primary: true },
+        ]
+      );
+      if (ok !== "ok") {
+        setMsg(`已取消打开 ${baseName(path)}`);
+        return;
+      }
+      setMsg(`正在载入 ${baseName(path)}（${fmtSize(res.size)}）`);
+      res = await invoke<ReadFile>("read_file", { host: c.host, port: c.port, path, maxBytes: TEXT_HARD_MAX });
+      if (res.truncated) {
+        setMsg(`打开失败：文件 ${fmtSize(res.size)}，超过 ${fmtSize(TEXT_HARD_MAX)} 上限`);
+        return;
+      }
+    }
     if (res.binary) {
       // 跟 VS Code 一样先问一句：直接摊开是一屏乱码，保存还会把原文件写坏
       const yes = await ask(
@@ -1821,7 +1874,7 @@ async function openFile(path: string, line?: number, focus = true) {
     // 大文件不进 Monaco：一次性摊 20MB 文本（几十万行）会把界面卡死，
     // 直接上虚拟滚动预览（只读，Ctrl+F 照样能搜）
     if (res.huge) {
-      await openTextTab(path, res.content, res.size ?? 0, line);
+      await openTextTab(path, res.content, res.size, line);
       return;
     }
     const d = editor.open(path, res.content, res.mtime, c.host, c.port, res.encoding, !!res.huge || !!res.binary, focus);
@@ -1851,11 +1904,11 @@ interface ImgView {
   nh: number;
   fit: number;
   scale: number;
-  kb: number;
+  bytes: number; // 磁盘上的字节数（stat 来的）
 }
 
 function imgLabel(v: ImgView) {
-  v.sz.textContent = `${v.nw} × ${v.nh} · ${v.kb} KB · ${Math.round(v.scale * 100)}%`;
+  v.sz.textContent = `${v.nw} × ${v.nh} · ${fmtSize(v.bytes)} · ${Math.round(v.scale * 100)}%`;
 }
 
 /** 缩放到 scale，并让屏幕点 (ax, ay) 下面的那一像素留在原地（点在图像外就锚图像中心） */
@@ -1891,14 +1944,15 @@ function imgFit(v: ImgView) {
 /** 图片预览标签：自带尺寸/缩放比和 Ctrl+滚轮缩放 */
 async function openImageTab(path: string, ext: string) {
   setMsg(`正在载入图片 ${baseName(path)}`);
-  let b64: string;
+  let file: BinaryFile;
   try {
     const c = curCtx();
-    b64 = await invoke<string>("read_binary", { host: c.host, port: c.port, path });
+    file = await invoke<BinaryFile>("read_binary", { host: c.host, port: c.port, path });
   } catch (e) {
     setMsg(`图片加载失败：${e}`);
     return;
   }
+  const b64 = file.content;
   const mime = ext === "svg" ? "image/svg+xml" : `image/${ext === "jpg" ? "jpeg" : ext}`;
   const box = document.createElement("div");
   box.className = "pv img-view";
@@ -1912,7 +1966,7 @@ async function openImageTab(path: string, ext: string) {
     nh: 0,
     fit: 1,
     scale: 1,
-    kb: Math.round((b64.length * 3) / 4 / 1024),
+    bytes: file.size, // 磁盘上的大小（stat 来的），不拿 base64 长度反算
   };
   const pv: Preview = {
     path,
@@ -2553,7 +2607,8 @@ async function openDocTab(path: string, ext: string) {
   });
   setMsg(`正在解析 ${baseName(path)}`);
   try {
-    const b64 = await invoke<string>("read_binary", { host: c.host, port: c.port, path });
+    const file = await invoke<BinaryFile>("read_binary", { host: c.host, port: c.port, path });
+    const b64 = file.content;
     const buf = b64ToBuffer(b64);
     if (ext === "pdf") {
       // 不引 pdf.js：WebView2 就是 Chromium，自带 PDF 阅读器（缩放/搜索/页码都有）
@@ -2562,7 +2617,7 @@ async function openDocTab(path: string, ext: string) {
       frame.title = baseName(path);
       frame.src = pdfUrl;
       bd.appendChild(frame);
-      sz.textContent = `${Math.round((b64.length * 3) / 4 / 1024)} KB`;
+      sz.textContent = fmtSize(file.size);
       // 阅读器万一不可用（旧 WebView2）时还有条退路
       const extBtn = document.createElement("span");
       extBtn.className = "x";
@@ -2908,15 +2963,20 @@ function closeMdPreview() {
 async function savePathRaw(path: string) {
   const doc = editor.docsFor(path);
   if (!doc) throw new Error("没有打开的文档");
+  return saveDoc(doc);
+}
+
+/** 按这份文档自己的主机写回去（不信当前标签连的是谁） */
+async function saveDoc(doc: Doc) {
   const mtime = await invoke<number>("write_file", {
     host: doc.host,
     port: doc.port,
-    path,
+    path: doc.path,
     content: doc.model.getValue(),
     encoding: doc.encoding,
   });
-  editor.markSaved(path, mtime);
-  renderTabs(path);
+  editor.markSavedDoc(doc, mtime);
+  renderTabs(editor.current()?.path);
   return mtime;
 }
 
@@ -3053,16 +3113,28 @@ function cleanPath(p: string): string {
 
 /**
  * 这个路径对应的已打开标签（同一个文件用不同写法开过就复用那一份）。
+ * 只看当前项目：别的项目里的同名文件不归这里管（两台机器上的 /home/u/a.ts 是两个文件）。
  * 本机（Windows）不区分大小写，远端按原样比 —— 远端 linux 上 `a.ts` 和 `A.ts` 是两个文件。
  */
 function openAs(path: string): string {
-  const key = (p: string) => {
-    const s = cleanPath(p);
-    const h = editor.docsFor(p)?.host ?? host;
-    return h === null ? s.toLowerCase() : s;
-  };
+  const key = (p: string) => (host === null ? cleanPath(p).toLowerCase() : cleanPath(p));
   const k = key(path);
-  return editor.allPaths().find((p) => key(p) === k) ?? cleanPath(path);
+  return editor.paths().find((p) => key(p) === k) ?? cleanPath(path);
+}
+
+/**
+ * 不限当前项目：按「主机 + 路径」找已经开着的那份文档。
+ * agent 的 /save、/diff 给的是磁盘路径，文件可能开在另一个项目标签里。
+ */
+function docAnywhere(path: string): Doc | undefined {
+  const k = resourceKey(path, host);
+  return editor.allDocs().find((d) => resourceKey(d.path, d.host) === k);
+}
+
+/** 资源身份：同一台机器上的同一个路径 = 同一个文件（本机不区分大小写） */
+function resourceKey(p: string, h: string | null): string {
+  const s = cleanPath(p);
+  return `${h ?? ""}|${h === null ? s.toLowerCase() : s}`;
 }
 
 async function askText(title: string, label: string, value = "", placeholder = ""): Promise<string | null> {
@@ -3953,22 +4025,42 @@ function closeFolder() {
   setMsg("已关闭文件夹");
 }
 
+/**
+ * 关掉某个标签里的文件夹（标签本身留着）。最后一个本机标签的 ✕ 走这条：
+ * 本机标签不能删，否则窗口就会只剩 SSH / 浏览器，没地方开本地文件。
+ */
+function closeFolderOf(c: Ctx) {
+  if (c.id === activeId) {
+    closeFolder();
+    return;
+  }
+  c.root = null;
+  c.roots = undefined;
+  c.ws = undefined;
+  c.gitRel = "";
+  c.treeOpen = undefined;
+  if (c.kind === "local") c.label = "本机";
+  saveCtxs();
+  renderCtxBar();
+}
+
 async function saveAll() {
-  const paths = editor.dirtyPaths();
-  if (!paths.length) {
+  // 一份缓冲可能同时挂在两个项目里，只能存一次（按资源去重）
+  const docs = editor.dirtyDocs();
+  if (!docs.length) {
     setMsg("没有要保存的文件");
     return;
   }
   let bad = 0;
-  for (const p of paths) {
+  for (const d of docs) {
     try {
-      await savePath(p);
+      await saveDoc(d);
     } catch {
       bad++;
     }
   }
   renderTabs(editor.current()?.path);
-  setMsg(bad ? `已保存 ${paths.length - bad} 个文件，${bad} 个失败` : `已保存 ${paths.length} 个文件`);
+  setMsg(bad ? `已保存 ${docs.length - bad} 个文件，${bad} 个失败` : `已保存 ${docs.length} 个文件`);
 }
 
 /** VS Code 的工作区文件（.code-workspace） */
@@ -4482,7 +4574,8 @@ async function fillRepoPicker(): Promise<string[]> {
 }
 
 function renderGit(info: GitInfo | null) {
-  const json = JSON.stringify(info);
+  // 签名里带项目 id：两个仓库的 JSON 碰巧一样时（同分支、同相对路径）也不能拿上一个项目的画面充数
+  const json = `${activeId}##${JSON.stringify(info)}`;
   if (json === lastGitJson) return; // 数据没变就别重建列表（4s 轮询会打断点击）
   lastGitJson = json;
   // 资源管理器也用这份数据：文件名按状态上色
@@ -4931,12 +5024,12 @@ function markRange(box: HTMLElement, text: string, col: number, len: number, q: 
 
 /** 改完盘上的文件：已打开且没改动的文档重新读一遍，树和图标签跟着刷新 */
 async function reloadAfterReplace(paths: string[]) {
-  for (const p of paths) {
-    const d = editor.docsFor(p);
-    if (d && !editor.isDirty(d)) {
-      const res = await invoke<ReadFile>("read_file", { host: d.host, port: d.port, path: p }).catch(() => null);
-      if (res) editor.reopen(p, res.content, res.mtime, res.encoding);
-    }
+  // 同一个文件可能同时开在两个项目里：两份缓冲都要重载
+  const docs = editor.allDocs().filter((d) => paths.includes(d.path));
+  for (const d of docs) {
+    if (editor.isDirty(d)) continue;
+    const res = await invoke<ReadFile>("read_file", { host: d.host, port: d.port, path: d.path, maxBytes: TEXT_HARD_MAX }).catch(() => null);
+    if (res && !res.truncated) editor.reopenDoc(d, res.content, res.mtime, res.encoding);
   }
   fileCache = null;
   renderTabs();
@@ -5088,50 +5181,50 @@ async function addForward() {
 // ---------- 外部改动检测 ----------
 const prompted = new Set<string>();
 async function pollExternalChanges() {
-  const paths = editor.allPaths();
-  if (paths.length === 0) return;
+  const docs = editor.allDocs();
+  if (docs.length === 0) return;
   // 按"来自哪台机器"分组，每组一次 stat_files
-  const groups = new Map<string, { host: string | null; port: number; paths: string[] }>();
-  for (const p of paths) {
-    const doc = editor.docsFor(p);
-    if (!doc) continue;
-    const k = `${doc.host ?? ""}|${doc.port}`;
-    if (!groups.has(k)) groups.set(k, { host: doc.host, port: doc.port, paths: [] });
-    groups.get(k)!.paths.push(p);
+  const groups = new Map<string, { host: string | null; port: number; docs: Doc[] }>();
+  for (const d of docs) {
+    const k = `${d.host ?? ""}|${d.port}`;
+    if (!groups.has(k)) groups.set(k, { host: d.host, port: d.port, docs: [] });
+    groups.get(k)!.docs.push(d);
   }
   for (const g of groups.values()) {
     let mtimes: number[];
     try {
-      mtimes = await invoke<number[]>("stat_files", { host: g.host, port: g.port, paths: g.paths });
+      mtimes = await invoke<number[]>("stat_files", { host: g.host, port: g.port, paths: g.docs.map((d) => d.path) });
     } catch {
       continue;
     }
-    for (let i = 0; i < g.paths.length; i++) {
-      const path = g.paths[i];
+    for (let i = 0; i < g.docs.length; i++) {
+      const doc = g.docs[i];
       const mtime = mtimes[i] ?? 0;
-      const known = editor.mtimeOf(path);
-      if (known === undefined || mtime <= known) continue;
-      const doc = editor.docsFor(path);
-      if (!doc) continue;
+      if (mtime <= doc.mtime) continue;
+      const path = doc.path;
       if (!editor.isDirty(doc)) {
         try {
-          const res = await invoke<ReadFile>("read_file", { host: g.host, port: g.port, path });
-          editor.reopen(path, res.content, res.mtime);
+          const res = await invoke<ReadFile>("read_file", { host: doc.host, port: doc.port, path, maxBytes: TEXT_HARD_MAX });
+          if (res.truncated) {
+            doc.mtime = mtime; // 太大不重载，记住 mtime，下一轮别再问一次
+            continue;
+          }
+          editor.reopenDoc(doc, res.content, res.mtime, res.encoding);
           markTabDirty(path, false);
           setMsg(`已重新加载外部修改：${baseName(path)}`);
         } catch { /* 文件可能被删除 */ }
-      } else if (!prompted.has(path)) {
-        prompted.add(path);
+      } else if (!prompted.has(doc.key)) {
+        prompted.add(doc.key);
         const r = await ask("文件已被外部修改", `「${baseName(path)}」在磁盘上已被修改，同时你也有未保存的更改。`, [
           { label: "用磁盘版本", value: "reload", primary: true },
           { label: "保留我的", value: "keep" },
         ]);
         if (r === "reload") {
-          const res = await invoke<ReadFile>("read_file", { host: g.host, port: g.port, path });
-          editor.reopen(path, res.content, res.mtime);
+          const res = await invoke<ReadFile>("read_file", { host: doc.host, port: doc.port, path, maxBytes: TEXT_HARD_MAX });
+          if (!res.truncated) editor.reopenDoc(doc, res.content, res.mtime, res.encoding);
           markTabDirty(path, false);
         } else {
-          editor.markSaved(path, -1);
+          editor.markSavedDoc(doc, -1);
           markTabDirty(path, false);
         }
       }
@@ -5644,7 +5737,7 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
 
   // 关窗前把没保存的改动问一遍，别直接丢
   await getCurrentWindow().onCloseRequested(async (ev) => {
-    const dirty = editor.dirtyPaths();
+    const dirty = editor.dirtyDocs();
     if (!dirty.length) return;
     if (!settings.confirmClose) {
       ev.preventDefault();
@@ -5652,7 +5745,7 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
       return;
     }
     ev.preventDefault();
-    const names = dirty.map(baseName).join("、");
+    const names = dirty.map((d) => baseName(d.path)).join("、");
     const r = await ask("未保存的更改", `以下文件尚未保存：${names}`, [
       { label: "全部保存并关闭", value: "save", primary: true },
       { label: "不保存", value: "discard" },
@@ -5660,8 +5753,8 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
     ]);
     if (r === "cancel") return;
     if (r === "save") {
-      for (const p of dirty) await savePath(p);
-      if (editor.dirtyPaths().length) { setMsg("仍有文件未能保存，暂不关闭"); return; }
+      for (const d of dirty) await saveDoc(d).catch((e) => setMsg(`保存失败：${baseName(d.path)}（${e}）`));
+      if (editor.dirtyDocs().length) { setMsg("仍有文件未能保存，暂不关闭"); return; }
     }
     await getCurrentWindow().destroy();
   });
@@ -5767,21 +5860,23 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
   // 外面（agent）要保存文件：写完把结果回给 Rust，HTTP 那边才回 200/500
   await listen<{ path?: string }>("bridge:save", async (e) => {
     const want = e.payload?.path;
-    const targets = want ? [openAs(want)] : editor.dirtyPaths();
+    // 没给路径：所有项目里的脏文档（一份缓冲只存一次）
+    const targets: Doc[] = want ? [] : editor.dirtyDocs();
+    if (want) {
+      const d = docAnywhere(want) ?? editor.docsFor(openAs(want));
+      if (d) targets.push(d);
+    }
     const saved: string[] = [];
     const errors: { path: string; error: string }[] = [];
-    for (const p of targets) {
-      if (!editor.docsFor(p)) {
-        errors.push({ path: p, error: "没有打开这个文件" });
-        continue;
-      }
+    for (const d of targets) {
       try {
-        await savePathRaw(p);
-        saved.push(p);
+        await saveDoc(d);
+        saved.push(d.path);
       } catch (err) {
-        errors.push({ path: p, error: String(err) });
+        errors.push({ path: d.path, error: String(err) });
       }
     }
+    if (want && !targets.length) errors.push({ path: want, error: "没有打开这个文件" });
     if (saved.length) setMsg(`已由 Agent 保存 ${saved.length} 个文件`);
     await invoke("bridge_save_result", { res: { ok: errors.length === 0, saved, errors } }).catch(() => {});
   });
@@ -5791,11 +5886,11 @@ ${fwds.map((f) => `127.0.0.1:${f.local} → ${f.remote}`).join(" | ")}`, [
   });
   await listen<{ path: string; oldContent?: string; newContent: string }>("bridge:diff", async (e) => {
     setMsg(`Agent 修改提案：${baseName(e.payload.path)}`);
-    const cur = editor.docsFor(e.payload.path);
+    const cur = editor.docsFor(e.payload.path) ?? docAnywhere(e.payload.path);
     let old = e.payload.oldContent ?? (cur ? cur.model.getValue() : "");
     if (!e.payload.oldContent && !cur) {
       // 文件没打开时，用磁盘上的当前内容作为对照
-      old = await invoke<ReadFile>("read_file", { ...connArg(), path: e.payload.path })
+      old = await invoke<ReadFile>("read_file", { ...connArg(), path: e.payload.path, maxBytes: TEXT_HARD_MAX })
         .then((r) => r.content)
         .catch(() => "");
     }
@@ -5861,17 +5956,22 @@ async function openDiff(path: string, oldText: string, newText: string, opts: { 
     wordWrap: "on", // 窄列里长行不折行就被切掉，看不清改了什么
     unicodeHighlight: { ambiguousCharacters: settings.unicodeHighlight, nonBasicASCII: false },
   });
-  const m1 = monaco.editor.createModel(oldText, undefined, monaco.Uri.parse(`inmemory://original/${path}`));
-  const m2 = monaco.editor.createModel(newText, undefined, monaco.Uri.parse(`inmemory://proposed/${path}`));
+  // 两个项目里同路径的两个 diff 不能撞同一个模型 URI，带上项目 id
+  const tag = `${activeId}/${path}`;
+  const m1 = monaco.editor.createModel(oldText, undefined, monaco.Uri.parse(`inmemory://original/${tag}`));
+  const m2 = monaco.editor.createModel(newText, undefined, monaco.Uri.parse(`inmemory://proposed/${tag}`));
   diff.setModel({ original: m1, modified: m2 });
 
   const done = () => { diff.dispose(); m1.dispose(); m2.dispose(); host_.remove(); };
   ok.onclick = async () => {
-    // 按已打开文档的编码写回；文件本身没打开就按 UTF-8（Agent 给的也是 UTF-8 文本）
-    const enc = editor.docsFor(path)?.encoding ?? "utf-8";
-    await invoke("write_file", { ...connArg(), path, content: newText, encoding: enc }).catch((e) => setMsg(`写入失败：${e}`));
-    await invoke<ReadFile>("read_file", { ...connArg(), path }).then((res) => {
-      editor.reopen(path, res.content, res.mtime, res.encoding);
+    // 写回哪台机器、用什么编码，看已经开着的那份文档；没打开就按当前标签 + UTF-8（Agent 给的也是 UTF-8 文本）
+    const doc = docAnywhere(path) ?? editor.docsFor(path);
+    const conn = doc ? { host: doc.host, port: doc.port } : connArg();
+    const enc = doc?.encoding ?? "utf-8";
+    await invoke("write_file", { ...conn, path, content: newText, encoding: enc }).catch((e) => setMsg(`写入失败：${e}`));
+    await invoke<ReadFile>("read_file", { ...conn, path, maxBytes: TEXT_HARD_MAX }).then((res) => {
+      if (doc) editor.reopenDoc(doc, res.content, res.mtime, res.encoding);
+      else editor.reopen(path, res.content, res.mtime, res.encoding);
     }).catch(() => {});
     renderTabs(path);
     setMsg(`已应用 Agent 修改：${baseName(path)}`);

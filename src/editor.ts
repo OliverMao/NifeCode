@@ -124,6 +124,7 @@ monaco.languages.registerLinkProvider("*", {
 const linkCache = new WeakMap<monaco.editor.ITextModel, { version: number; links: monaco.languages.ILink[] }>();
 
 export interface Doc {
+  key: string; // 资源身份：主机|端口|路径。同一台机器上的同一个路径只有一份缓冲
   path: string;
   model: monaco.editor.ITextModel;
   mtime: number;
@@ -133,41 +134,64 @@ export interface Doc {
   port: number;
   encoding: string; // 打开时的编码（utf-8 / gbk / utf-16le…），保存时按它写回
   ansi: boolean; // 打开时内容里的 ANSI 转义序列被去掉了（保存会把它们写掉）
+  ctxs: Set<string>; // 这一份缓冲挂在哪几个项目标签里（关掉一边，另一边还开着）
 }
 
+/**
+ * 文档的身份是「资源」（主机 + 端口 + 路径），不是裸路径：
+ * 两台 SSH 机器上的 /home/u/a.ts 是两个文件，必须各开一份，否则内容会串台。
+ * 同一台机器上的同一个文件被两个项目打开时共用一份缓冲（各在一份标签里），
+ * 免得两个缓冲区互相覆盖。项目（上下文）只决定「标签栏里看得到哪些」。
+ */
 export class EditorHost {
   private ed: monaco.editor.IStandaloneCodeEditor;
-  // 每个上下文（本机项目标签 / 每个 SSH 连接）各一份打开的文档，切换标签不会串台
+  // 每个上下文（本机项目标签 / 每个 SSH 连接）各一份标签表，切换标签不会串台
   private ctx = "";
   private maps = new Map<string, Map<string, Doc>>();
   // model -> Doc：current() 每次击键都会调，别再展平所有上下文的数组去找
   private byModel = new Map<monaco.editor.ITextModel, Doc>();
+  // 资源身份 -> Doc：同一个文件在两个项目里开着时，只有一份模型/缓冲
+  private byKey = new Map<string, Doc>();
   private minimapPref = true;
   private ansiPref = true; // 打开纯文本时去掉 ANSI 颜色码（设置里可关）
   private actives = new Map<string, string>(); // 每个上下文最后看的是哪个文件
   private views = new Map<string, monaco.editor.ICodeEditorViewState | null>(); // 光标/滚动位置
 
-  /** 当前上下文的文档表 */
+  /** 当前上下文的文档表（标签栏只看这个） */
   private get docs(): Map<string, Doc> {
-    let m = this.maps.get(this.ctx);
+    return this.docsIn(this.ctx);
+  }
+
+  private docsIn(id: string): Map<string, Doc> {
+    let m = this.maps.get(id);
     if (!m) {
       m = new Map();
-      this.maps.set(this.ctx, m);
+      this.maps.set(id, m);
     }
     return m;
   }
 
-  /** 跨所有上下文找（路径是唯一的，不用先知道在哪个上下文） */
-  private find(path: string): Doc | undefined {
-    for (const m of this.maps.values()) {
-      const d = m.get(path);
-      if (d) return d;
-    }
-    return undefined;
+  /** 资源身份：本机不区分大小写（Windows），远端按原样比（linux 上 a.ts 和 A.ts 是两个文件） */
+  private static keyOf(host: string | null, port: number, path: string): string {
+    const p = host === null ? path.toLowerCase() : path;
+    return `${host ?? ""}|${port}|${p}`;
   }
 
-  private allDocs(): Doc[] {
-    return [...this.maps.values()].flatMap((m) => [...m.values()]);
+  /** 把一份缓冲挂到某个项目下（同一个文件可以被两个项目挂着） */
+  private link(d: Doc, id = this.ctx) {
+    this.docsIn(id).set(d.path, d);
+    d.ctxs.add(id);
+  }
+
+  private unlink(d: Doc, id = this.ctx) {
+    const m = this.maps.get(id);
+    if (m?.get(d.path) === d) m.delete(d.path);
+    d.ctxs.delete(id);
+  }
+
+  /** 所有上下文里开着的文档（一份缓冲只出现一次，即使两个项目都开着它） */
+  allDocs(): Doc[] {
+    return [...this.byKey.values()];
   }
 
   /** 切到某个上下文：记住这边的光标位置，换成那边的文件（那边没开文件就空着） */
@@ -187,7 +211,7 @@ export class EditorHost {
     }
   }
 
-  /** 上下文被关掉：把它的模型全释放，别留着占内存 */
+  /** 上下文被关掉：把它的模型全释放，别留着占内存（还被别的项目挂着的只摘标签） */
   dropCtx(id: string) {
     const m = this.maps.get(id);
     if (!m) return;
@@ -198,12 +222,20 @@ export class EditorHost {
       this.actives.delete("");
     }
     for (const d of m.values()) {
+      d.ctxs.delete(id);
+      if (d.ctxs.size) continue; // 别的项目还开着它，缓冲不能丢
       if (this.ed.getModel() === d.model) this.ed.setModel(null);
-      this.byModel.delete(d.model);
-      d.model.dispose();
+      this.release(d);
     }
     this.maps.delete(id);
     this.actives.delete(id);
+  }
+
+  /** 没人用了：模型和身份一起放掉 */
+  private release(d: Doc) {
+    this.byModel.delete(d.model);
+    this.byKey.delete(d.key);
+    d.model.dispose();
   }
   constructor(
     el: HTMLElement,
@@ -313,27 +345,20 @@ export class EditorHost {
     this.ed.onDidChangeModelContent(() => cb());
   }
 
-  /** 这个文件当前开在哪个上下文里（崩溃恢复按它还原） */
-  ctxOf(path: string): string | undefined {
-    for (const [id, m] of this.maps) if (m.has(path)) return id;
-    return undefined;
+  /** 这个文件当前开在哪些项目里（崩溃恢复按第一个还原） */
+  ctxsOf(d: Doc): string[] {
+    return [...d.ctxs];
   }
 
   /**
-   * 把开在别的上下文（另一个工作区 / SSH 标签）里的同一个文件认领到当前上下文。
-   * 不认领的话：内容能显示但这边没有标签可关，而且再 open 一次会在同一路径上新建模型（Monaco 不允许）。
-   * 只认 host/port 相同的——远端 `/home/u/a.ts` 在两个服务器上是两个文件，不能搬。
+   * 同一台机器上的同一个文件，不管开在哪个项目里，都应该是同一份缓冲。
+   * 找到就把标签挂到当前项目下（不搬走：另一个项目里还开着它）。
+   * 换成别的机器就是另一个文件，不能挂（远端 `/home/u/a.ts` 在两个服务器上是两个文件）。
    */
-  adopt(path: string, host: string | null, port: number): boolean {
-    if (this.docs.has(path)) return true;
-    const from = this.ctxOf(path);
-    if (from === undefined) return false;
-    const src = this.maps.get(from)!.get(path)!;
-    if (src.host !== host || src.port !== port) return false;
-    this.maps.get(from)!.delete(path);
-    if (this.actives.get(from) === path) this.actives.delete(from);
-    this.docs.set(path, src);
-    return true;
+  docByResource(path: string, host: string | null, port: number): Doc | undefined {
+    const d = this.byKey.get(EditorHost.keyOf(host, port, path));
+    if (d) this.link(d);
+    return d;
   }
 
   isDirty(d: Doc): boolean {
@@ -341,28 +366,31 @@ export class EditorHost {
   }
 
   has(path: string): boolean {
-    return !!this.find(path);
+    return this.docs.has(path);
   }
 
+  /** 当前项目里开着的这份文档（别的项目里的同名文件不会冒充它） */
   docsFor(path: string): Doc | undefined {
-    return this.find(path);
+    return this.docs.get(path);
   }
 
-  mtimeOf(path: string): number | undefined {
-    return this.find(path)?.mtime;
+  /** 某个项目里开着的所有文档 */
+  docsOf(id: string): Doc[] {
+    return [...(this.maps.get(id)?.values() ?? [])];
   }
 
-  markSaved(path: string, mtime: number) {
-    const d = this.find(path);
-    if (!d) return;
+  markSavedDoc(d: Doc, mtime: number) {
     d.mtime = mtime;
     d.savedVersion = d.model.getAlternativeVersionId();
   }
 
   reopen(path: string, content: string, mtime: number, encoding?: string) {
-    const d = this.find(path);
-    if (!d) return this.open(path, content, mtime);
-    // 保留滚动位置和光标，否则外部改动重载会像"整个编辑器被重置"
+    const d = this.docs.get(path);
+    if (d) this.reopenDoc(d, content, mtime, encoding);
+  }
+
+  /** 外部改动重载：保留滚动位置和光标，否则会像"整个编辑器被重置" */
+  reopenDoc(d: Doc, content: string, mtime: number, encoding?: string) {
     const isActive = this.ed.getModel() === d.model;
     const view = isActive ? this.ed.saveViewState() : null;
     d.model.setValue(d.ansi ? stripAnsi(content) : content);
@@ -413,7 +441,8 @@ export class EditorHost {
     readOnly = false,
     focus = true
   ): Doc {
-    let d = this.docs.get(path);
+    const key = EditorHost.keyOf(host, port, path);
+    let d = this.byKey.get(key);
     if (!d) {
       let ansi = false;
       if (this.ansiPref && languageOf(path) === "plaintext" && content.includes("\x1b")) {
@@ -423,43 +452,46 @@ export class EditorHost {
           ansi = true;
         }
       }
-      // shortcut: 同一个绝对路径在两个项目里各开一份会有两个同 URI 的模型（罕见），升级点：按 path 复用模型
-      const model = monaco.editor.createModel(content, languageOf(path), monaco.Uri.file(path));
+      // 远端文件的 URI 带上主机：两台服务器上的同名路径是两个文件，
+      // 不区分的话 Monaco 会拒绝第二个同 URI 的模型（内容就会串到另一台上）
+      const base = monaco.Uri.file(path);
+      const uri = host === null ? base : base.with({ query: `${host}:${port}` });
+      const model = monaco.editor.createModel(content, languageOf(path), uri);
       // 默认 LF：文本里没出现过 CR 就不跟随 Windows 的 CRLF，新建文件/新行都是 LF
       if (!content.includes("\r")) model.setEOL(monaco.editor.EndOfLineSequence.LF);
-      d = { path, model, mtime, savedVersion: model.getAlternativeVersionId(), readOnly, host, port, encoding, ansi };
-      this.docs.set(path, d);
+      d = { key, path, model, mtime, savedVersion: model.getAlternativeVersionId(), readOnly, host, port, encoding, ansi, ctxs: new Set() };
+      this.byKey.set(key, d);
       this.byModel.set(model, d);
     }
-    this.show(path, focus);
+    this.link(d);
+    this.show(d.path, focus);
     return d;
   }
 
   /** 崩溃恢复用：内容来自缓存，直接当脏文档打开 */
   openDirty(path: string, content: string, mtime: number, host: string | null, port: number, encoding: string) {
-    const d = this.open(path, content, mtime, host, port, encoding);
-    d.savedVersion = -1; // 跟任何版本都不相等 -> 一直显示脏
+    const d = this.open(path, content, mtime, host, port, encoding);    d.savedVersion = -1; // 跟任何版本都不相等 -> 一直显示脏
     return d;
   }
 
   setEncoding(path: string, encoding: string) {
-    const d = this.find(path);
+    const d = this.docs.get(path);
     if (d) d.encoding = encoding;
   }
 
   /** 当前文档的换行符：LF / CRLF */
   eolOf(path?: string): string {
-    const d = path ? this.find(path) : this.current();
+    const d = path ? this.docs.get(path) : this.current();
     return d && d.model.getEOL() === "\r\n" ? "CRLF" : "LF";
   }
 
   show(path: string, focus = true) {
-    const d = this.find(path);
+    const d = this.docs.get(path);
     if (!d) return;
     // 被动打开（focus=false，比如 agent 通过 /open 让你看文件）不抢键盘焦点；
     // 编辑器里正在打字时索性不切过去，否则接着敲的字会写进被打开的那个文件
     if (!focus && this.ed.hasTextFocus()) return;
-    this.actives.set(this.ctx, path);
+    this.actives.set(this.ctx, d.path);
     if (this.ed.getModel() !== d.model) this.ed.setModel(d.model);
     this.ed.updateOptions({ readOnly: d.readOnly }); // 超大文件只读
     this.applyViewOptions();
@@ -471,36 +503,33 @@ export class EditorHost {
     this.ed.setPosition({ lineNumber: line, column: 1 });
   }
 
+  /**
+   * 关掉当前项目里的这个标签。同一份缓冲还被别的项目挂着时不释放模型
+   * （在那边的标签栏里继续存在，也还接着脏）。
+   */
   close(path: string) {
-    const d = this.find(path);
+    const d = this.docs.get(path);
     if (!d) return;
-    if (this.ed.getModel() === d.model) this.ed.setModel(null);
-    this.byModel.delete(d.model);
-    d.model.dispose();
-    for (const m of this.maps.values()) m.delete(path);
-    for (const [id, p] of this.actives) if (p === path) this.actives.delete(id);
+    const shown = this.ed.getModel() === d.model;
+    this.unlink(d);
+    if (shown) this.ed.setModel(null);
+    if (this.actives.get(this.ctx) === d.path) this.actives.delete(this.ctx);
+    if (d.ctxs.size) return;
+    this.release(d);
   }
 
-  /** 当前上下文打开的标签（标签栏只用这个） */
+  /** 当前项目打开的标签（标签栏只用这个） */
   paths(): string[] {
     return [...this.docs.keys()];
   }
 
-  /** 所有上下文里开着的文件（外部改动检测要全查） */
-  allPaths(): string[] {
-    return this.allDocs().map((d) => d.path);
+  /** 所有项目里的脏文档（保存、bridge /state、退出确认都要全查；一份缓冲只算一次） */
+  dirtyDocs(): Doc[] {
+    return this.allDocs().filter((d) => this.isDirty(d));
   }
 
-  /** 某个上下文里的脏文件（关掉这个项目标签前要拦一下，别把没保存的改动丢进黑洞） */
-  dirtyOf(id: string): string[] {
-    const m = this.maps.get(id);
-    if (!m) return [];
-    return [...m.values()].filter((d) => this.isDirty(d)).map((d) => d.path);
-  }
-
-  /** 所有上下文里的脏文件（保存、bridge /state、退出确认都要全查） */
   dirtyPaths(): string[] {
-    return this.allDocs().filter((d) => this.isDirty(d)).map((d) => d.path);
+    return this.dirtyDocs().map((d) => d.path);
   }
 }
 
