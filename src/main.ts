@@ -29,8 +29,8 @@ const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as
 // 窗口 label 由 Rust 生成（w<时间戳>），主窗口没有 query 参数
 const WIN = new URLSearchParams(location.search).get("w") ?? "main";
 const IS_MAIN = WIN === "main";
-/** 各窗口独立的键加前缀；ssh-profiles 共享（换窗口也还是那几台机器） */
-const SHARED_KEYS = new Set(["ssh-profiles"]);
+/** 各窗口独立的键加前缀；ssh-profiles / font-size 共享（换窗口也还是那几台机器、同一个字号） */
+const SHARED_KEYS = new Set(["ssh-profiles", "font-size"]);
 const ls = {
   key: (k: string) => (IS_MAIN || SHARED_KEYS.has(k) ? k : `${WIN}:${k}`),
   get: (k: string) => window.localStorage.getItem(ls.key(k)),
@@ -1065,19 +1065,27 @@ const FONT_KEY = "font-size";
 const FONT_DEFAULT = 13;
 let fontSize = Number(ls.get(FONT_KEY)) || FONT_DEFAULT;
 
-function applyFontSize(px: number) {
+/** quiet = 别的窗口刚刚改过，跟着变就行（不再回写存储、也不再往状态栏喊一句） */
+function applyFontSize(px: number, quiet = false) {
   fontSize = Math.max(9, Math.min(28, Math.round(px)));
-  ls.set(FONT_KEY, String(fontSize));
-  // 界面字号也跟着变：文件树、标签、状态栏、面板一起缩放
+  if (!quiet) ls.set(FONT_KEY, String(fontSize));
+  // 界面字号也跟着变：文件树、编辑器、终端、标签、状态栏、面板都是同一个 --ui
   document.documentElement.style.setProperty("--ui", `${fontSize}px`);
   editor.setFontSize(fontSize);
   for (const set of termSets.values()) set.host.setFontSize(fontSize);
-  setMsg(`字号 ${fontSize}px`);
+  if (!quiet) setMsg(`字号 ${fontSize}px`);
 }
 
 function bumpFont(d: number | "reset") {
   applyFontSize(d === "reset" ? FONT_DEFAULT : fontSize + d);
 }
+
+// 别的窗口改了字号：这边跟着变（字号是所有窗口共享的一份）
+window.addEventListener("storage", (e) => {
+  if (e.key !== ls.key(FONT_KEY)) return;
+  const px = Number(e.newValue);
+  if (px) applyFontSize(px, true);
+});
 
 const editor = new EditorHost(
   $("#editor"),
@@ -4238,6 +4246,9 @@ function termSet(): TermSet {
     (text) => void openLink(text),
   );
   const set = { host, wrap };
+  // 新开的项目/SSH 标签里的终端也要用当前字号（以前只给声明的那些 termSets 推过字号，
+  // 后来新建的这套一直停在构造时的默认 13px）
+  host.setFontSize(fontSize);
   termSets.set(c.id, set);
   return set;
 }

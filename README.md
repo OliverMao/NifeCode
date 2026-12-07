@@ -40,7 +40,7 @@ Windows 下 release 版常驻内存实测：**175MB**（编辑器 + 文件树 + 
 - **终端页改名**：双击页签（或双击终端自己的标题条）就地改名，回车保存、Esc 取消、清空回车退回自动名字（自动名字 = 第一个终端的 shell 名，重名自动加 `(2)`）
 - **外部改动检测**：文件被别的程序（比如 agent）改动后自动重载；你有未保存改动时会弹窗让你选"用磁盘版本 / 保留我的"
 - **本机终端**：`xterm.js` + 真实 PTY，支持中文、颜色、resize，可多开。终端里会带上 `NIFECODE_TERM=1`、`NIFECODE_BRIDGE=http://127.0.0.1:7317`、`NIFECODE_ROOT=<工作区根>`，跑在里面的 agent（比如 Nife）据此知道自己"在 NifeCode 里"，不用靠猜
-- **字号可调**：`Ctrl+=` / `Ctrl+-` / `Ctrl+0`（10~28px）。编辑器（Monaco）、终端（xterm）和后界面文字（文件树、标签栏、状态栏、SSH/搜索/SCM 面板、右键菜单、弹窗）一起缩放，靠 CSS 变量 `--ui` 驱动，存 localStorage
+- **字号可调**：`Ctrl+=` / `Ctrl+-` / `Ctrl+0`（10~28px）。编辑器（Monaco）、终端（xterm）和界面文字（文件树、标签栏、状态栏、SSH/搜索/SCM 面板、右键菜单、弹窗）一起缩放，靠 CSS 变量 `--ui` 驱动；**文件树 / 搜索结果 / SCM 列表 / 快速打开和编辑器正文、终端用同一个字号**（面板头、标签这些外壳才略小一档），字号存 localStorage 且所有窗口共用
 - **终端类型可选**：终端栏的 `˅` 列出这台机器上能用的 shell —— PowerShell（默认）/ cmd / Git Bash / WSL 各发行版；选过的会记住，下次新建终端就用它。工作目录自动跟随当前工作区（WSL 里是 `/mnt/d/...`）
 - **输入中文不闪**：三层原因逐个堵掉了 —— ① 终端自己的滚动条不占布局宽度；② `pty_resize` 加 80ms 去抖（列数变一次就够，别一帧抖好几次）；③ 终端容器用 `overflow: clip` 而不是 `hidden`：`hidden` 仍然是可滚动容器，输入法的组合文字长过终端右边缘时，Chromium 会自动把整块终端滚偏几十像素来"露出"它，看着就是闪一下（扯到 TUI 上就是整屏抖）
 - **SSH**：连远端机器，浏览/编辑/保存远端文件；连上后点终端 `＋` 直接开远端 shell（走交互式 PTY，**密码登录在这里可用**）
@@ -146,12 +146,12 @@ UI 测试会临时把工作区切到 `<repo>/.probe/ws`（gitignored）并自己
 | 产物 | 路径 | 说明 |
 |---|---|---|
 | 免安装单文件 | `src-tauri/target/release/nifecode.exe` | 双击就跑，不写注册表、不进开始菜单，放哪都行 |
-| 安装包 | `src-tauri/target/release/bundle/nsis/NifeCode_0.2.4_x64-setup.exe` | NSIS，装到 `%LOCALAPPDATA%`，带开始菜单和卸载项 |
+| 安装包 | `src-tauri/target/release/bundle/nsis/NifeCode_0.2.5_x64-setup.exe` | NSIS，装到 `%LOCALAPPDATA%`，带开始菜单和卸载项 |
 
 两个都**不需要额外文件**（前端已内嵌进 exe）。免安装版就是那个普通 release 二进制，改个名而已：
 
 ```bash
-cp src-tauri/target/release/nifecode.exe NifeCode_0.2.4_x64_portable.exe
+cp src-tauri/target/release/nifecode.exe NifeCode_0.2.5_x64_portable.exe
 ```
 
 ## 自动更新
@@ -177,8 +177,8 @@ NIFECODE_UPDATE_URL="https://某处/latest.json" ./nifecode.exe
 
 ```json
 { "tag_name": "v0.1.5", "body": "更新说明", "assets": [
-  { "name": "NifeCode_0.2.4_x64_portable.exe", "size": 18727424,
-    "browser_download_url": "https://.../NifeCode_0.2.4_x64_portable.exe" } ] }
+  { "name": "NifeCode_0.2.5_x64_portable.exe", "size": 18737664,
+    "browser_download_url": "https://.../NifeCode_0.2.5_x64_portable.exe" } ] }
 ```
 
 ## 应用图标

@@ -66,7 +66,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 body {
   background: var(--bg);
   color: var(--fg);
-  font: 13px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  /* 跟着 --ui 走：以前这里是硬编码的 13px，调大字号后没写 font-size 的面板（快速打开、搜索结果行…）全部卡在 13px */
+  font: var(--ui)/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -323,7 +324,7 @@ body {
 /* 文件分组标题：图标 + 目录（暗） + 文件名 + 命中数 */
 .sr-head {
   position: relative; display: flex; align-items: center; gap: 6px; height: calc(var(--ui) + 11px); padding: 0 10px 0 8px;
-  cursor: pointer; font-size: calc(var(--ui) - 1px); color: var(--fg);
+  cursor: pointer; font-size: var(--ui); color: var(--fg);
 }
 .sr-head:hover { background: var(--hover); }
 /* 折叠箭头 + 行内的 ⇄ 替换按钮（只在替换模式下出现，悬停才亮） */
@@ -376,7 +377,7 @@ body {
 .scm-head button { background: transparent; border: 0; color: var(--fg-dim); cursor: pointer; font-size: var(--ui); width: calc(var(--ui) + 11px); height: calc(var(--ui) + 11px); border-radius: var(--r-sm); }
 .scm-head button:hover { color: var(--fg); background: var(--hover); }
 #scm-list { flex: 1; overflow: auto; padding: 2px 6px; }
-.scm-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; cursor: pointer; font-size: var(--fs-sm); border-radius: var(--r-sm); }
+.scm-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; cursor: pointer; font-size: var(--ui); border-radius: var(--r-sm); }
 .scm-row:hover { background: var(--hover); }
 .scm-row .st { width: 13px; text-align: center; font-weight: 600; color: var(--fg-dim); }
 .scm-row .st.M { color: #e5c07b; }
@@ -413,7 +414,8 @@ body {
 .scm-commit button:hover { background: var(--btn-hover); }
 .node {
   display: flex; align-items: center; gap: 5px; padding: 4px 8px; cursor: pointer;
-  white-space: nowrap; font-size: var(--fs-sm); border-radius: var(--r-sm);
+  /* 和编辑器正文、终端同一个字号（以前用 --fs-sm，比编辑器小半像素，看着就是“两套字号”） */
+  white-space: nowrap; font-size: var(--ui); border-radius: var(--r-sm);
   transition: background 120ms ease;
 }
 .node:hover { background: var(--hover); }
